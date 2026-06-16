@@ -21,12 +21,21 @@ import type { SSESource } from '@fastify/sse'
 export interface RequestContext {
   /**
    * Unique identifier for the session making the request.
+   * Extracted from the X-Amzn-Bedrock-AgentCore-Runtime-Session-Id header or
+   * request body. Optional: AgentCore Runtime may invoke handlers without a
+   * session id, matching the Python SDK where session_id is optional.
    */
-  sessionId: string
+  sessionId?: string | undefined
 
   /**
    * HTTP headers from the incoming request.
-   * Filtered to include only Authorization and Custom-* headers.
+   *
+   * Filtered to the runtime header allowlist: Authorization plus any header
+   * that passes {@link isForwardableHeader}. Restricted headers (e.g. host,
+   * cookie, content-type, user-agent), `x-amz-*` signing headers, and
+   * `x-amzn-*` headers other than the
+   * `x-amzn-bedrock-agentcore-runtime-custom-` prefix are dropped. Arbitrary
+   * application headers (e.g. `x-tenant-id`) are forwarded.
    */
   headers: Record<string, string>
 
@@ -49,6 +58,24 @@ export interface RequestContext {
    * Extracted from OAuth2CallbackUrl header when present.
    */
   oauth2CallbackUrl?: string | undefined
+
+  /**
+   * Routing experiment ARN for trace routing-experiment attribution.
+   * Extracted from the W3C `baggage` header key
+   * `aws.agentcore.gateway.routing_experiment_arn` when present.
+   *
+   * @remarks This feature is in preview and may change in future releases.
+   */
+  routingExperimentArn?: string | undefined
+
+  /**
+   * Routing experiment variant name for trace routing-experiment attribution.
+   * Extracted from the W3C `baggage` header key
+   * `aws.agentcore.gateway.routing_experiment_variant_name` when present.
+   *
+   * @remarks This feature is in preview and may change in future releases.
+   */
+  routingExperimentVariant?: string | undefined
 
   /**
    * Request-scoped logger with automatic context (request ID, method, URL).

@@ -4,6 +4,9 @@
 
 export { BedrockAgentCoreApp } from './app.js'
 export { RuntimeClient } from './client.js'
+export { getContext, runWithContext } from './context.js'
+export { isForwardableHeader, RESTRICTED_HEADERS } from './headers.js'
+export { parseBaggageHeader } from './baggage.js'
 export type {
   BedrockAgentCoreAppConfig,
   ContentTypeParserConfig,

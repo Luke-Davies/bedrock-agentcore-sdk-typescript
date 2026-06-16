@@ -1342,8 +1342,9 @@ Bob Johnson,35,Chicago`
     beforeAll(async () => {
       const handler: InvocationHandler = async (req: any, context) => {
         // Track concurrent requests
-        const count = requestCounts.get(context.sessionId) || 0
-        requestCounts.set(context.sessionId, count + 1)
+        const sessionKey = context.sessionId ?? 'unknown'
+        const count = requestCounts.get(sessionKey) || 0
+        requestCounts.set(sessionKey, count + 1)
 
         // Simulate some processing time
         await new Promise((resolve) => setTimeout(resolve, 50))

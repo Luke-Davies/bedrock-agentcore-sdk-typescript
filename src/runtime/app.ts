@@ -27,6 +27,18 @@ import type {
   HealthStatus,
 } from './types.js'
 import { runWithContext } from './context.js'
+import { isForwardableHeader } from './headers.js'
+import { parseBaggageHeader } from './baggage.js'
+
+/**
+ * W3C baggage key carrying the routing experiment ARN.
+ */
+const BAGGAGE_KEY_EXPERIMENT_ARN = 'aws.agentcore.gateway.routing_experiment_arn'
+
+/**
+ * W3C baggage key carrying the routing experiment variant name.
+ */
+const BAGGAGE_KEY_EXPERIMENT_VARIANT = 'aws.agentcore.gateway.routing_experiment_variant_name'
 
 const require = createRequire(import.meta.url)
 const fastifySse = require('@fastify/sse')
@@ -62,7 +74,7 @@ export class BedrockAgentCoreApp<TSchema extends z.ZodSchema = z.ZodSchema<unkno
   private readonly _activeTasksMap: Map<number, AsyncTaskInfo> = new Map()
   private _taskCounter: number = 0
   private _pingHandler: (() => HealthStatus | Promise<HealthStatus>) | undefined
-  private _forcedPingStatus?: HealthStatus
+  private _forcedPingStatus?: HealthStatus | undefined
   private _lastStatusUpdateTime: number = Date.now()
   private _lastKnownStatus?: HealthStatus
 
@@ -153,37 +165,108 @@ export class BedrockAgentCoreApp<TSchema extends z.ZodSchema = z.ZodSchema<unkno
   }
 
   /**
+   * Force the ping status to a specific value.
+   *
+   * This pins the value returned by the /ping endpoint, taking priority over the
+   * custom ping handler and automatic task-based status. Useful for background
+   * work that needs to signal health independently of request handling.
+   *
+   * @param status - Health status to force
+   */
+  public forcePingStatus(status: HealthStatus): void {
+    this._forcedPingStatus = status
+  }
+
+  /**
+   * Clear any forced ping status and resume the computed status.
+   *
+   * After calling this, the /ping endpoint reverts to the custom ping handler
+   * (if provided) or the automatic task-based status.
+   */
+  public clearForcedPingStatus(): void {
+    this._forcedPingStatus = undefined
+  }
+
+  /**
    * Get current ping status based on priority system.
    * Priority: Forced \> Custom Handler \> Automatic
+   *
+   * Note: when a custom async ping handler is configured this synchronous
+   * accessor cannot await it and falls back to the automatic status. The /ping
+   * endpoint uses the async {@link _getCurrentPingStatus} which awaits the
+   * handler.
    *
    * @returns Current health status
    */
   public getCurrentPingStatus(): HealthStatus {
     // Priority 1: Forced status
     if (this._forcedPingStatus) {
-      return this._forcedPingStatus
+      return this._trackStatusChange(this._forcedPingStatus)
     }
 
     // Priority 2: Custom handler
     if (this._pingHandler) {
       try {
         const result = this._pingHandler()
-        // Handle both sync and async handlers
-        return result instanceof Promise ? 'Healthy' : result
+        // Async handlers cannot be awaited here; fall back to automatic status.
+        if (!(result instanceof Promise)) {
+          return this._trackStatusChange(result)
+        }
       } catch {
         this._app.log.warn('Custom ping handler failed, falling back to automatic')
       }
     }
 
-    // Priority 3: Automatic based on active tasks
-    const status: HealthStatus = this._activeTasksMap.size > 0 ? 'HealthyBusy' : 'Healthy'
+    return this._trackStatusChange(this._computeAutomaticPingStatus())
+  }
 
-    // Track status changes
+  /**
+   * Get current ping status, awaiting an async custom ping handler when present.
+   * Priority: Forced \> Custom Handler \> Automatic
+   *
+   * @returns Promise resolving to the current health status
+   */
+  private async _getCurrentPingStatus(): Promise<HealthStatus> {
+    // Priority 1: Forced status
+    if (this._forcedPingStatus) {
+      return this._trackStatusChange(this._forcedPingStatus)
+    }
+
+    // Priority 2: Custom handler (awaited so async handlers resolve correctly)
+    if (this._pingHandler) {
+      try {
+        return this._trackStatusChange(await this._pingHandler())
+      } catch {
+        this._app.log.warn('Custom ping handler failed, falling back to automatic')
+      }
+    }
+
+    return this._trackStatusChange(this._computeAutomaticPingStatus())
+  }
+
+  /**
+   * Compute the automatic ping status based on active async tasks.
+   *
+   * @returns Automatic health status
+   */
+  private _computeAutomaticPingStatus(): HealthStatus {
+    return this._activeTasksMap.size > 0 ? 'HealthyBusy' : 'Healthy'
+  }
+
+  /**
+   * Record the time a status change occurred so the /ping response reports an
+   * accurate {@link HealthCheckResponse.time_of_last_update} for the final
+   * status, regardless of whether it was forced, returned by a custom handler,
+   * or computed automatically. Mirrors the Python SDK.
+   *
+   * @param status - The final resolved health status
+   * @returns The same status, for convenient chaining
+   */
+  private _trackStatusChange(status: HealthStatus): HealthStatus {
     if (!this._lastKnownStatus || this._lastKnownStatus !== status) {
       this._lastKnownStatus = status
       this._lastStatusUpdateTime = Date.now()
     }
-
     return status
   }
 
@@ -315,7 +398,7 @@ export class BedrockAgentCoreApp<TSchema extends z.ZodSchema = z.ZodSchema<unkno
    * @param reply - Fastify reply object
    */
   private async _handlePing(request: FastifyRequest, reply: FastifyReply): Promise<void> {
-    const status = this.getCurrentPingStatus()
+    const status = await this._getCurrentPingStatus()
     const response: HealthCheckResponse = {
       status,
       time_of_last_update: Math.floor(this._lastStatusUpdateTime / 1000),
@@ -331,16 +414,9 @@ export class BedrockAgentCoreApp<TSchema extends z.ZodSchema = z.ZodSchema<unkno
    */
   private async _handleInvocation(request: FastifyRequest, reply: FastifyReply): Promise<void> {
     try {
-      // Extract context
+      // Extract context. Session id is optional (parity with the Python SDK):
+      // AgentCore Runtime may invoke handlers without a session id.
       const context = this._extractContext(request)
-
-      // Validate sessionId
-      if (!context.sessionId) {
-        await reply.status(400).send({
-          error: 'Missing sessionId. Provide via x-amzn-bedrock-agentcore-runtime-session-id header or request body.',
-        })
-        return
-      }
 
       // Validate request body with schema if provided
       let handlerRequest: z.infer<TSchema>
@@ -560,11 +636,12 @@ export class BedrockAgentCoreApp<TSchema extends z.ZodSchema = z.ZodSchema<unkno
    * @returns Request context with sessionId, headers, and request-scoped logger
    */
   private _extractContext(request: FastifyRequest): RequestContext {
-    // Extract sessionId from AWS header or body
+    // Extract sessionId from AWS header or body. Optional: undefined when absent
+    // (parity with the Python SDK, which uses an optional session id).
     const sessionId =
-      (request.headers['x-amzn-bedrock-agentcore-runtime-session-id'] as string) ||
-      ((request.body as Record<string, unknown>)?.sessionId as string) ||
-      ''
+      (request.headers['x-amzn-bedrock-agentcore-runtime-session-id'] as string | undefined) ||
+      ((request.body as Record<string, unknown> | undefined)?.sessionId as string | undefined) ||
+      undefined
 
     // Extract request ID or generate if missing
     const requestId = (request.headers['x-amzn-bedrock-agentcore-runtime-request-id'] as string) || randomUUID()
@@ -572,26 +649,26 @@ export class BedrockAgentCoreApp<TSchema extends z.ZodSchema = z.ZodSchema<unkno
     // Extract OAuth2 callback URL
     const oauth2CallbackUrl = request.headers['oauth2callbackurl'] as string | undefined
 
-    // Filter headers to include only Authorization and Custom-* headers
+    // Forward every header that passes the runtime header allowlist. Restricted
+    // headers, x-amz-* signing headers, and x-amzn-* headers (other than the
+    // custom-* prefix) are dropped. Authorization passes the allowlist.
     const filteredHeaders: Record<string, string> = {}
     for (const [key, value] of Object.entries(request.headers)) {
-      const lowerKey = key.toLowerCase()
       const stringValue = typeof value === 'string' ? value : Array.isArray(value) ? value.join(', ') : undefined
 
-      if (stringValue) {
-        // Include Authorization header
-        if (lowerKey === 'authorization') {
-          filteredHeaders[key] = stringValue
-        }
-        // Include Custom-* headers
-        else if (lowerKey.startsWith('x-amzn-bedrock-agentcore-runtime-custom-')) {
-          filteredHeaders[key] = stringValue
-        }
+      if (stringValue && isForwardableHeader(key)) {
+        filteredHeaders[key] = stringValue
       }
     }
 
     // Extract workload token from header (if present)
     const workloadAccessToken = request.headers['workloadaccesstoken'] as string | undefined
+
+    // Parse W3C baggage header into routing-experiment context fields. These are
+    // a seam consumed by a later observability phase; no span processor here.
+    const baggage = parseBaggageHeader(request.headers['baggage'])
+    const routingExperimentArn = baggage.get(BAGGAGE_KEY_EXPERIMENT_ARN)
+    const routingExperimentVariant = baggage.get(BAGGAGE_KEY_EXPERIMENT_VARIANT)
 
     return {
       sessionId,
@@ -599,6 +676,8 @@ export class BedrockAgentCoreApp<TSchema extends z.ZodSchema = z.ZodSchema<unkno
       workloadAccessToken,
       requestId,
       oauth2CallbackUrl,
+      routingExperimentArn,
+      routingExperimentVariant,
       log: request.log,
     }
   }

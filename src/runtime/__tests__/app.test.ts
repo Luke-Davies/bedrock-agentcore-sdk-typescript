@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { Readable } from 'stream'
 import { z } from 'zod'
-import type { InvocationHandler, WebSocketHandler } from '../types.js'
+import type { InvocationHandler, WebSocketHandler, HealthStatus } from '../types.js'
 import { BedrockAgentCoreApp } from '../app.js'
 
 // Mock fastify module
@@ -945,6 +945,68 @@ describe('BedrockAgentCoreApp', () => {
     })
   })
 
+  describe('forced ping status', () => {
+    const getPingHandler = (app: BedrockAgentCoreApp): ((req: any, reply: any) => Promise<void>) => {
+      const mockApp = app['_app'] as any
+      app['_setupRoutes']()
+      const getCall = mockApp.get.mock.calls.find((call: any[]) => call[0] === '/ping')
+      return getCall[1]
+    }
+
+    it('forcePingStatus pins the /ping status', async () => {
+      const handler: InvocationHandler = async (_request, _context) => 'test'
+      const app = new BedrockAgentCoreApp({ invocationHandler: { process: handler } })
+      const pingHandler = getPingHandler(app)
+
+      app.forcePingStatus('HealthyBusy')
+      const mockReply = { send: vi.fn() }
+      await pingHandler({}, mockReply)
+
+      expect(mockReply.send).toHaveBeenCalledWith(expect.objectContaining({ status: 'HealthyBusy' }))
+    })
+
+    it('forcePingStatus overrides the automatic status', () => {
+      const handler: InvocationHandler = async (_request, _context) => 'test'
+      const app = new BedrockAgentCoreApp({ invocationHandler: { process: handler } })
+
+      expect(app.getCurrentPingStatus()).toBe('Healthy')
+      app.forcePingStatus('HealthyBusy')
+      expect(app.getCurrentPingStatus()).toBe('HealthyBusy')
+    })
+
+    it('clearForcedPingStatus reverts to the computed status', async () => {
+      const handler: InvocationHandler = async (_request, _context) => 'test'
+      const app = new BedrockAgentCoreApp({ invocationHandler: { process: handler } })
+      const pingHandler = getPingHandler(app)
+
+      app.forcePingStatus('HealthyBusy')
+      app.clearForcedPingStatus()
+
+      const mockReply = { send: vi.fn() }
+      await pingHandler({}, mockReply)
+
+      expect(mockReply.send).toHaveBeenCalledWith(expect.objectContaining({ status: 'Healthy' }))
+      expect(app.getCurrentPingStatus()).toBe('Healthy')
+    })
+
+    it('/ping awaits an async ping handler returning HealthyBusy', async () => {
+      const handler: InvocationHandler = async (_request, _context) => 'test'
+      const app = new BedrockAgentCoreApp({
+        invocationHandler: { process: handler },
+        pingHandler: async (): Promise<HealthStatus> => {
+          await Promise.resolve()
+          return 'HealthyBusy'
+        },
+      })
+      const pingHandler = getPingHandler(app)
+
+      const mockReply = { send: vi.fn() }
+      await pingHandler({}, mockReply)
+
+      expect(mockReply.send).toHaveBeenCalledWith(expect.objectContaining({ status: 'HealthyBusy' }))
+    })
+  })
+
   describe('asyncTask decorator', () => {
     it('tracks task during execution', async () => {
       const handler: InvocationHandler = async (_request, _context) => 'test'
@@ -1321,6 +1383,153 @@ describe('BedrockAgentCoreApp', () => {
           headers: expect.any(Object),
         })
       )
+    })
+
+    it('forwards arbitrary application headers (x-tenant-id) per the allowlist', async () => {
+      const mockHandler = vi.fn(async (_request, context) => ({ headers: context.headers }))
+      const app = new BedrockAgentCoreApp({ invocationHandler: { process: mockHandler } })
+      const mockApp = app['_app'] as any
+
+      app['_setupRoutes']()
+
+      const postCall = mockApp.post.mock.calls.find((call: any[]) => call[0] === '/invocations')
+      const invocationHandler = postCall[2]
+      const mockReq = {
+        body: {},
+        headers: {
+          'x-amzn-bedrock-agentcore-runtime-session-id': 'test-session',
+          'x-tenant-id': 'tenant-42',
+        },
+      }
+      const mockReply = { send: vi.fn(), status: vi.fn().mockReturnThis() }
+
+      await invocationHandler(mockReq, mockReply)
+
+      expect(mockHandler).toHaveBeenCalledWith(
+        {},
+        expect.objectContaining({
+          headers: expect.objectContaining({ 'x-tenant-id': 'tenant-42' }),
+        })
+      )
+    })
+
+    it('drops restricted, x-amz-*, and x-amzn-* headers per the allowlist', async () => {
+      const mockHandler = vi.fn(async (_request, context) => ({ headers: context.headers }))
+      const app = new BedrockAgentCoreApp({ invocationHandler: { process: mockHandler } })
+      const mockApp = app['_app'] as any
+
+      app['_setupRoutes']()
+
+      const postCall = mockApp.post.mock.calls.find((call: any[]) => call[0] === '/invocations')
+      const invocationHandler = postCall[2]
+      const mockReq = {
+        body: {},
+        headers: {
+          'x-amzn-bedrock-agentcore-runtime-session-id': 'test-session',
+          'x-amz-date': '20240101T000000Z',
+          'x-amzn-trace-id': 'Root=1-abc',
+          'content-type': 'application/json',
+          host: 'example.com',
+          cookie: 'sid=1',
+          'user-agent': 'test-agent',
+          ':method': 'POST',
+        },
+      }
+      const mockReply = { send: vi.fn(), status: vi.fn().mockReturnThis() }
+
+      await invocationHandler(mockReq, mockReply)
+
+      const receivedHeaders = mockHandler.mock.calls[0]![1].headers
+      expect(receivedHeaders['x-amz-date']).toBeUndefined()
+      expect(receivedHeaders['x-amzn-trace-id']).toBeUndefined()
+      expect(receivedHeaders['content-type']).toBeUndefined()
+      expect(receivedHeaders['host']).toBeUndefined()
+      expect(receivedHeaders['cookie']).toBeUndefined()
+      expect(receivedHeaders['user-agent']).toBeUndefined()
+      expect(receivedHeaders[':method']).toBeUndefined()
+      // The runtime session-id header itself is an x-amzn-* header and is not forwarded.
+      expect(receivedHeaders['x-amzn-bedrock-agentcore-runtime-session-id']).toBeUndefined()
+    })
+
+    it('populates routing experiment fields from the W3C baggage header', async () => {
+      const mockHandler = vi.fn(async (_request, context) => ({
+        arn: context.routingExperimentArn,
+        variant: context.routingExperimentVariant,
+      }))
+      const app = new BedrockAgentCoreApp({ invocationHandler: { process: mockHandler } })
+      const mockApp = app['_app'] as any
+
+      app['_setupRoutes']()
+
+      const postCall = mockApp.post.mock.calls.find((call: any[]) => call[0] === '/invocations')
+      const invocationHandler = postCall[2]
+      const mockReq = {
+        body: {},
+        headers: {
+          'x-amzn-bedrock-agentcore-runtime-session-id': 'test-session',
+          baggage:
+            'aws.agentcore.gateway.routing_experiment_arn=arn%3Aaws%3Aexp%2Ffoo,' +
+            'aws.agentcore.gateway.routing_experiment_variant_name=variant-a',
+        },
+      }
+      const mockReply = { send: vi.fn(), status: vi.fn().mockReturnThis() }
+
+      await invocationHandler(mockReq, mockReply)
+
+      expect(mockHandler).toHaveBeenCalledWith(
+        {},
+        expect.objectContaining({
+          routingExperimentArn: 'arn:aws:exp/foo',
+          routingExperimentVariant: 'variant-a',
+        })
+      )
+    })
+
+    it('leaves routing experiment fields undefined when baggage is absent', async () => {
+      const mockHandler = vi.fn(async (_request, context) => ({ arn: context.routingExperimentArn }))
+      const app = new BedrockAgentCoreApp({ invocationHandler: { process: mockHandler } })
+      const mockApp = app['_app'] as any
+
+      app['_setupRoutes']()
+
+      const postCall = mockApp.post.mock.calls.find((call: any[]) => call[0] === '/invocations')
+      const invocationHandler = postCall[2]
+      const mockReq = {
+        body: {},
+        headers: { 'x-amzn-bedrock-agentcore-runtime-session-id': 'test-session' },
+      }
+      const mockReply = { send: vi.fn(), status: vi.fn().mockReturnThis() }
+
+      await invocationHandler(mockReq, mockReply)
+
+      expect(mockHandler).toHaveBeenCalledWith(
+        {},
+        expect.objectContaining({
+          routingExperimentArn: undefined,
+          routingExperimentVariant: undefined,
+        })
+      )
+    })
+
+    it('invokes the handler when sessionId is missing (no 400, parity with Python)', async () => {
+      const mockHandler = vi.fn(async (_request, context) => ({ sessionId: context.sessionId }))
+      const app = new BedrockAgentCoreApp({ invocationHandler: { process: mockHandler } })
+      const mockApp = app['_app'] as any
+
+      app['_setupRoutes']()
+
+      const postCall = mockApp.post.mock.calls.find((call: any[]) => call[0] === '/invocations')
+      const invocationHandler = postCall[2]
+      const mockReq = {
+        body: {},
+        headers: {},
+      }
+      const mockReply = { send: vi.fn(), status: vi.fn().mockReturnThis() }
+
+      await invocationHandler(mockReq, mockReply)
+
+      expect(mockReply.status).not.toHaveBeenCalledWith(400)
+      expect(mockHandler).toHaveBeenCalledWith({}, expect.objectContaining({ sessionId: undefined }))
     })
   })
 
