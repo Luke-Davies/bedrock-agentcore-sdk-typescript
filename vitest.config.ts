@@ -45,6 +45,7 @@ export default defineConfig({
         'src/**/__tests__/**',
         'src/**/__fixtures__/**',
         'src/**/index.ts', // Re-export files
+        'src/_utils/version.ts', // Filesystem-dependent version-resolution glue
       ],
       thresholds: {
         lines: 60,
