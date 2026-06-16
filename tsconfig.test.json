@@ -3,6 +3,6 @@
   "compilerOptions": {
     "noEmit": true
   },
-  "include": ["src/**/__tests__/**/*", "tests_integ/**/*"],
+  "include": ["src/**/__tests__/**/*", "src/tools/browser/live-view/types/dcv.d.ts", "tests_integ/**/*"],
   "exclude": []
 }

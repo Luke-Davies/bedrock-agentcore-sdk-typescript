@@ -3,8 +3,20 @@ import { withAccessToken, withApiKey } from '../wrappers.js'
 import { IdentityClient } from '../client.js'
 import { runWithContext } from '../../runtime/context.js'
 import type { RequestContext } from '../../runtime/types.js'
+import type { FastifyBaseLogger } from 'fastify'
 
 vi.mock('../client.js')
+
+// Minimal stub satisfying the FastifyBaseLogger shape for RequestContext fixtures.
+const mockLog = {
+  info: vi.fn(),
+  error: vi.fn(),
+  warn: vi.fn(),
+  debug: vi.fn(),
+  fatal: vi.fn(),
+  trace: vi.fn(),
+  child: vi.fn(),
+} as unknown as FastifyBaseLogger
 
 describe('withAccessToken', () => {
   beforeEach(() => {
@@ -381,6 +393,7 @@ describe('withAccessToken context integration', () => {
       sessionId: 'test-session',
       workloadAccessToken: 'context-token-value',
       headers: {},
+      log: mockLog,
     }
 
     await runWithContext(context, async () => {
@@ -423,6 +436,7 @@ describe('withAccessToken context integration', () => {
       sessionId: 'test-session',
       workloadAccessToken: 'context-token',
       headers: {},
+      log: mockLog,
     }
 
     await runWithContext(context, async () => {
@@ -462,6 +476,7 @@ describe('withAccessToken context integration', () => {
       sessionId: 'test-session',
       // NO workloadAccessToken
       headers: {},
+      log: mockLog,
     }
 
     await runWithContext(context, async () => {
@@ -489,6 +504,7 @@ describe('withAccessToken context integration', () => {
       workloadAccessToken: 'test-token',
       oauth2CallbackUrl: 'http://localhost:3000/callback',
       headers: {},
+      log: mockLog,
     }
 
     await runWithContext(context, async () => {
@@ -529,6 +545,7 @@ describe('withAccessToken context integration', () => {
       workloadAccessToken: 'test-token',
       oauth2CallbackUrl: 'http://context-callback.com',
       headers: {},
+      log: mockLog,
     }
 
     await runWithContext(context, async () => {
@@ -619,6 +636,7 @@ describe('withAccessToken context integration', () => {
       sessionId: 'session-1',
       workloadAccessToken: 'token-1',
       headers: {},
+      log: mockLog,
     }
 
     const context2: RequestContext = {
@@ -626,6 +644,7 @@ describe('withAccessToken context integration', () => {
       sessionId: 'session-2',
       workloadAccessToken: 'token-2',
       headers: {},
+      log: mockLog,
     }
 
     // Run concurrently
@@ -669,6 +688,7 @@ describe('withApiKey context integration', () => {
       sessionId: 'test-session',
       workloadAccessToken: 'context-token',
       headers: {},
+      log: mockLog,
     }
 
     await runWithContext(context, async () => {
@@ -700,6 +720,7 @@ describe('withApiKey context integration', () => {
       sessionId: 'test-session',
       workloadAccessToken: 'context-token',
       headers: {},
+      log: mockLog,
     }
 
     await runWithContext(context, async () => {
@@ -728,6 +749,7 @@ describe('withApiKey context integration', () => {
       sessionId: 'test-session',
       // NO workloadAccessToken
       headers: {},
+      log: mockLog,
     }
 
     await runWithContext(context, async () => {
