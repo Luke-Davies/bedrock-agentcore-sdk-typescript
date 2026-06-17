@@ -418,6 +418,71 @@ WebSocket errors are automatically handled:
 - Handler errors are logged and the connection is terminated
 - Client disconnections are handled gracefully
 
+## AG-UI Protocol
+
+`AGUIApp` is a separate serving primitive for the [AG-UI protocol](https://docs.ag-ui.com).
+It serves a **single** agent handler over the two transports the AG-UI contract defines
+for the same event stream:
+
+- `POST /invocations` — Server-Sent Events (unidirectional server→client streaming)
+- `GET /ws` — WebSocket (the same AG-UI events as text frames)
+- `GET /ping` — health check
+
+It lives at its own entry point and is **not** exported from `bedrock-agentcore/runtime`,
+so the base runtime never loads the AG-UI packages. Import it from the
+`bedrock-agentcore/runtime/ag-ui` subpath.
+
+### Installation
+
+`@ag-ui/core` and `@ag-ui/encoder` are optional peer dependencies — install them only when
+you use `AGUIApp`:
+
+```bash
+npm install @ag-ui/core @ag-ui/encoder
+```
+
+If they are missing, `AGUIApp` throws an actionable error explaining how to install them.
+
+### Usage
+
+```typescript
+import { AGUIApp } from 'bedrock-agentcore/runtime/ag-ui'
+import { EventType } from '@ag-ui/core'
+
+const app = new AGUIApp({
+  handler: async function* (input, context) {
+    // input is a validated RunAgentInput; context is the AgentCore RequestContext
+    yield { type: EventType.RUN_STARTED, threadId: input.threadId, runId: input.runId }
+    yield {
+      type: EventType.TEXT_MESSAGE_CHUNK,
+      messageId: 'msg-1',
+      delta: `Hello from session ${context.sessionId ?? 'unknown'}`,
+    }
+    yield { type: EventType.RUN_FINISHED, threadId: input.threadId, runId: input.runId }
+  },
+})
+
+app.run({ port: 8080 })
+```
+
+The handler is an async generator that receives `(input, context)` and yields AG-UI events.
+The **same** handler is served over both SSE and WebSocket. When the body is malformed JSON
+or fails `RunAgentInput` validation, the SSE endpoint returns HTTP 400 (the stream has not
+started). An error thrown _after_ streaming has begun is emitted as a `RUN_ERROR` event on
+the open stream. Over WebSocket, a bad/invalid first message closes the socket with code
+1003, and a mid-stream error sends a `RUN_ERROR` frame before closing.
+
+`run({ port, host })` auto-detects the host when omitted: `0.0.0.0` inside a container,
+`127.0.0.1` otherwise. For tests or embedding, use `buildAgUiApp(handler, options?)` to get
+the configured Fastify instance, or `serveAgUi(handler, options?)` to build and start in one call.
+
+### LangGraph agents
+
+To produce the AG-UI event stream for a [LangGraph](https://langchain-ai.github.io/langgraphjs/)
+agent, use [`@ag-ui/langgraph`](https://www.npmjs.com/package/@ag-ui/langgraph) to generate the
+events and yield them from your `AGUIApp` handler. This SDK intentionally does not ship a
+separate LangGraph adapter.
+
 ## AWS Bedrock AgentCore Runtime Integration
 
 When deploying to AWS Bedrock AgentCore Runtime:

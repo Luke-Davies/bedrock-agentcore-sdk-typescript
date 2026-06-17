@@ -1,6 +1,5 @@
 import { Buffer } from 'buffer'
 import { createRequire } from 'module'
-import { randomUUID } from 'crypto'
 import { Readable } from 'stream'
 import Fastify from 'fastify'
 import { z } from 'zod'
@@ -27,13 +26,8 @@ import type {
   HealthStatus,
 } from './types.js'
 import { runWithContext } from './context.js'
-import { isForwardableHeader } from './headers.js'
-import { parseBaggageHeader } from './baggage.js'
-import {
-  BAGGAGE_KEY_EXPERIMENT_ARN,
-  BAGGAGE_KEY_EXPERIMENT_VARIANT,
-  ensureBaggageProcessorRegistered,
-} from './tracing.js'
+import { buildRequestContext } from './request-context.js'
+import { ensureBaggageProcessorRegistered } from './tracing.js'
 
 const require = createRequire(import.meta.url)
 const fastifySse = require('@fastify/sse')
@@ -638,59 +632,13 @@ export class BedrockAgentCoreApp<TSchema extends z.ZodSchema = z.ZodSchema<unkno
   /**
    * Extracts request context from the incoming request.
    *
+   * Delegates to the shared {@link buildRequestContext} helper so the standard
+   * server and the AG-UI app derive the {@link RequestContext} identically.
+   *
    * @param request - Fastify request object
    * @returns Request context with sessionId, headers, and request-scoped logger
    */
   private _extractContext(request: FastifyRequest): RequestContext {
-    // Re-check span-processor registration per request to catch a TracerProvider
-    // swap by a framework after construction. Cheap: early-returns when already
-    // registered on the current provider (mirrors Python _build_request_context).
-    ensureBaggageProcessorRegistered()
-
-    // Extract sessionId from AWS header or body. Optional: undefined when absent
-    // (parity with the Python SDK, which uses an optional session id).
-    const sessionId =
-      (request.headers['x-amzn-bedrock-agentcore-runtime-session-id'] as string | undefined) ||
-      ((request.body as Record<string, unknown> | undefined)?.sessionId as string | undefined) ||
-      undefined
-
-    // Extract request ID or generate if missing
-    const requestId = (request.headers['x-amzn-bedrock-agentcore-runtime-request-id'] as string) || randomUUID()
-
-    // Extract OAuth2 callback URL
-    const oauth2CallbackUrl = request.headers['oauth2callbackurl'] as string | undefined
-
-    // Forward every header that passes the runtime header allowlist. Restricted
-    // headers, x-amz-* signing headers, and x-amzn-* headers (other than the
-    // custom-* prefix) are dropped. Authorization passes the allowlist.
-    const filteredHeaders: Record<string, string> = {}
-    for (const [key, value] of Object.entries(request.headers)) {
-      const stringValue = typeof value === 'string' ? value : Array.isArray(value) ? value.join(', ') : undefined
-
-      if (stringValue && isForwardableHeader(key)) {
-        filteredHeaders[key] = stringValue
-      }
-    }
-
-    // Extract workload token from header (if present)
-    const workloadAccessToken = request.headers['workloadaccesstoken'] as string | undefined
-
-    // Parse W3C baggage header into routing-experiment context fields. These are
-    // the primary source read by BaggageSpanProcessor (registered above) to stamp
-    // routing-experiment attributes on handler/agent/tool spans.
-    const baggage = parseBaggageHeader(request.headers['baggage'])
-    const routingExperimentArn = baggage.get(BAGGAGE_KEY_EXPERIMENT_ARN)
-    const routingExperimentVariant = baggage.get(BAGGAGE_KEY_EXPERIMENT_VARIANT)
-
-    return {
-      sessionId,
-      headers: filteredHeaders,
-      workloadAccessToken,
-      requestId,
-      oauth2CallbackUrl,
-      routingExperimentArn,
-      routingExperimentVariant,
-      log: request.log,
-    }
+    return buildRequestContext(request)
   }
 }

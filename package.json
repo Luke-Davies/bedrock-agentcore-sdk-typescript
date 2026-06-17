@@ -66,6 +66,10 @@
       "import": "./dist/src/runtime/index.js",
       "types": "./dist/src/runtime/index.d.ts"
     },
+    "./runtime/ag-ui": {
+      "import": "./dist/src/runtime/ag-ui.js",
+      "types": "./dist/src/runtime/ag-ui.d.ts"
+    },
     "./identity": {
       "import": "./dist/src/identity/index.js",
       "types": "./dist/src/identity/index.d.ts"
@@ -112,6 +116,8 @@
   "author": "Amazon Web Services",
   "license": "Apache-2.0",
   "devDependencies": {
+    "@ag-ui/core": "^0.0.57",
+    "@ag-ui/encoder": "^0.0.57",
     "@ai-sdk/amazon-bedrock": "^4.0.0-beta.67",
     "@aws-sdk/client-cognito-identity-provider": "^3.957.0",
     "@eslint/js": "^10.0.1",
@@ -178,6 +184,8 @@
     "@aws-sdk/client-bedrock-agentcore-control": "^3.996.0"
   },
   "peerDependencies": {
+    "@ag-ui/core": "^0.0.57",
+    "@ag-ui/encoder": "^0.0.57",
     "@langchain/core": ">=0.3",
     "@langchain/langgraph-checkpoint": "^1.1.1",
     "@opentelemetry/api": ">=1.9.0",
@@ -188,6 +196,12 @@
     "react-dom": ">=18.0.0"
   },
   "peerDependenciesMeta": {
+    "@ag-ui/core": {
+      "optional": true
+    },
+    "@ag-ui/encoder": {
+      "optional": true
+    },
     "@langchain/core": {
       "optional": true
     },
