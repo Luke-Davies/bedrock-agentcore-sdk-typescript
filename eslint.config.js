@@ -5,7 +5,15 @@ import tsdoc from 'eslint-plugin-tsdoc'
 
 export default [
   {
-    ignores: ['**/.next/**', '**/node_modules/**', '**/dist/**', '**/next-env.d.ts', '**/nice-dcv-web-client-sdk/**', 'src/tools/browser/live-view/types/**', 'src/tools/browser/live-view/integration/**'],
+    ignores: [
+      '**/.next/**',
+      '**/node_modules/**',
+      '**/dist/**',
+      '**/next-env.d.ts',
+      '**/nice-dcv-web-client-sdk/**',
+      'src/tools/browser/live-view/types/**',
+      'src/tools/browser/live-view/integration/**',
+    ],
   },
   eslint.configs.recommended,
   {
@@ -31,6 +39,11 @@ export default [
     },
     rules: {
       ...tseslint.configs.recommended.rules,
+      // TypeScript's own checker resolves identifiers (including DOM/global type
+      // names like RequestInit/BodyInit); the core no-undef rule produces false
+      // positives on these, so it is disabled for type-checked TS files per
+      // typescript-eslint guidance.
+      'no-undef': 'off',
       '@typescript-eslint/no-explicit-any': 'error',
       '@typescript-eslint/no-unused-vars': ['error', { argsIgnorePattern: '^_', varsIgnorePattern: '^_' }],
       '@typescript-eslint/explicit-function-return-type': 'error',
@@ -50,9 +63,15 @@ export default [
         process: 'readonly',
         console: 'readonly',
         fetch: 'readonly',
+        globalThis: 'readonly',
         setTimeout: 'readonly',
         Buffer: 'readonly',
         URL: 'readonly',
+        URLSearchParams: 'readonly',
+        Headers: 'readonly',
+        Response: 'readonly',
+        TextEncoder: 'readonly',
+        TextDecoder: 'readonly',
       },
     },
     plugins: {
@@ -63,7 +82,7 @@ export default [
       '@typescript-eslint/no-explicit-any': 'off',
       '@typescript-eslint/no-unused-vars': ['error', { argsIgnorePattern: '^_', varsIgnorePattern: '^_' }],
       '@typescript-eslint/explicit-function-return-type': 'off',
-      'quotes': ['error', 'single', { avoidEscape: true }],
+      quotes: ['error', 'single', { avoidEscape: true }],
     },
   },
 ]

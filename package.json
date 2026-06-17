@@ -65,6 +65,14 @@
     "./identity": {
       "import": "./dist/src/identity/index.js",
       "types": "./dist/src/identity/index.d.ts"
+    },
+    "./gateway": {
+      "import": "./dist/src/gateway/index.js",
+      "types": "./dist/src/gateway/index.d.ts"
+    },
+    "./gateway/langgraph": {
+      "import": "./dist/src/gateway/integrations/langgraph/index.js",
+      "types": "./dist/src/gateway/integrations/langgraph/index.d.ts"
     }
   },
   "scripts": {
@@ -152,6 +160,7 @@
     "@aws-sdk/signature-v4": "^3.370.0",
     "@fastify/sse": "^0.4.0",
     "@fastify/websocket": "^11.0.1",
+    "@modelcontextprotocol/sdk": "^1.29.0",
     "@smithy/protocol-http": "^5.3.5",
     "@smithy/signature-v4": "^5.3.5",
     "@smithy/util-utf8": "^4.2.0",
