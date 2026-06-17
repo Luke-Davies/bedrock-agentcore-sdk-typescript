@@ -7,6 +7,12 @@ export { RuntimeClient } from './client.js'
 export { getContext, runWithContext } from './context.js'
 export { isForwardableHeader, RESTRICTED_HEADERS } from './headers.js'
 export { parseBaggageHeader } from './baggage.js'
+export {
+  BaggageSpanProcessor,
+  ensureBaggageProcessorRegistered,
+  BAGGAGE_KEY_EXPERIMENT_ARN,
+  BAGGAGE_KEY_EXPERIMENT_VARIANT,
+} from './tracing.js'
 export type {
   BedrockAgentCoreAppConfig,
   ContentTypeParserConfig,

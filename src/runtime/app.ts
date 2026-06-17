@@ -29,16 +29,11 @@ import type {
 import { runWithContext } from './context.js'
 import { isForwardableHeader } from './headers.js'
 import { parseBaggageHeader } from './baggage.js'
-
-/**
- * W3C baggage key carrying the routing experiment ARN.
- */
-const BAGGAGE_KEY_EXPERIMENT_ARN = 'aws.agentcore.gateway.routing_experiment_arn'
-
-/**
- * W3C baggage key carrying the routing experiment variant name.
- */
-const BAGGAGE_KEY_EXPERIMENT_VARIANT = 'aws.agentcore.gateway.routing_experiment_variant_name'
+import {
+  BAGGAGE_KEY_EXPERIMENT_ARN,
+  BAGGAGE_KEY_EXPERIMENT_VARIANT,
+  ensureBaggageProcessorRegistered,
+} from './tracing.js'
 
 const require = createRequire(import.meta.url)
 const fastifySse = require('@fastify/sse')
@@ -99,6 +94,11 @@ export class BedrockAgentCoreApp<TSchema extends z.ZodSchema = z.ZodSchema<unkno
     this._websocketHandler = params.websocketHandler ?? undefined
     this._config = params.config ?? {}
     this._pingHandler = params.pingHandler ?? undefined
+
+    // Register the BaggageSpanProcessor on the ambient OpenTelemetry
+    // TracerProvider so routing-experiment attributes are stamped on spans.
+    // No-ops when @opentelemetry/api is not installed (mirrors Python __init__).
+    ensureBaggageProcessorRegistered()
 
     // Configure Fastify logger based on BedrockAgentCoreAppConfig
     const loggerConfig = this._getLoggerConfig()
@@ -642,6 +642,11 @@ export class BedrockAgentCoreApp<TSchema extends z.ZodSchema = z.ZodSchema<unkno
    * @returns Request context with sessionId, headers, and request-scoped logger
    */
   private _extractContext(request: FastifyRequest): RequestContext {
+    // Re-check span-processor registration per request to catch a TracerProvider
+    // swap by a framework after construction. Cheap: early-returns when already
+    // registered on the current provider (mirrors Python _build_request_context).
+    ensureBaggageProcessorRegistered()
+
     // Extract sessionId from AWS header or body. Optional: undefined when absent
     // (parity with the Python SDK, which uses an optional session id).
     const sessionId =
@@ -671,7 +676,8 @@ export class BedrockAgentCoreApp<TSchema extends z.ZodSchema = z.ZodSchema<unkno
     const workloadAccessToken = request.headers['workloadaccesstoken'] as string | undefined
 
     // Parse W3C baggage header into routing-experiment context fields. These are
-    // a seam consumed by a later observability phase; no span processor here.
+    // the primary source read by BaggageSpanProcessor (registered above) to stamp
+    // routing-experiment attributes on handler/agent/tool spans.
     const baggage = parseBaggageHeader(request.headers['baggage'])
     const routingExperimentArn = baggage.get(BAGGAGE_KEY_EXPERIMENT_ARN)
     const routingExperimentVariant = baggage.get(BAGGAGE_KEY_EXPERIMENT_VARIANT)

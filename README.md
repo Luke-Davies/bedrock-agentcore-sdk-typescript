@@ -106,7 +106,7 @@ const agent = new Agent({
 - **Identity** — Manage API keys and OAuth tokens → [Examples](https://github.com/awslabs/bedrock-agentcore-samples-typescript/tree/main/primitives/identity)
 - **Memory** — Persistent knowledge across sessions (coming soon)
 - **Gateway** — Transform APIs into MCP tools (coming soon)
-- **Observability** — OpenTelemetry tracing (coming soon)
+- **Observability** — OpenTelemetry tracing: auto-registers a span processor on the ambient TracerProvider (works with ADOT auto-instrumentation)
 
 ---
 
@@ -115,7 +115,6 @@ const agent = new Agent({
 ```bash
 npm install bedrock-agentcore
 ```
-
 
 **Prerequisites:** Node.js 20+, [AWS credentials](https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html), [AgentCore access](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/agentcore-regions.html)
 

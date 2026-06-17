@@ -331,6 +331,29 @@ const longRunningHandler = async function* (request, context) {
 
 This prevents wasted resources on disconnected clients.
 
+## Observability
+
+The SDK integrates with OpenTelemetry without owning the tracing pipeline. On construction (and on each request, to catch a provider swap), `BedrockAgentCoreApp` auto-registers a `BaggageSpanProcessor` on the **ambient** OpenTelemetry `TracerProvider`. The SDK never creates a `TracerProvider` or exporter itself — it only stamps spans created by whatever provider is already active.
+
+The processor stamps every span with two routing-experiment attributes (preview, gateway-specific) when present in the request:
+
+- `aws.agentcore.gateway.routing_experiment_arn`
+- `aws.agentcore.gateway.routing_experiment_variant_name`
+
+Values come from the W3C `baggage` header of the request (parsed into the request context), with a fallback to OTel baggage on the span's parent context for root spans created before the request context is set. No request or response payload is ever read or written to a span.
+
+### Enabling traces on AgentCore Runtime
+
+To actually export traces, run Node with the AWS Distro for OpenTelemetry (ADOT) Node auto-instrumentation, which sets up the `TracerProvider`, the OTLP exporter, and framework auto-instrumentation:
+
+```bash
+node --require @aws/aws-distro-opentelemetry-node-autoinstrumentation/register your-app.js
+```
+
+`@opentelemetry/api` must be installed (it is declared as an optional peer dependency). When `@opentelemetry/api` is not installed, the processor registration silently no-ops and the rest of the SDK behaves normally.
+
+> Note: the routing-experiment attributes are in preview and may change in future releases.
+
 ## WebSocket Support
 
 The server supports WebSocket connections for real-time bidirectional communication:

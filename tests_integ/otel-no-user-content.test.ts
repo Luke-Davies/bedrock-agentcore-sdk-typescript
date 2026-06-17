@@ -4,9 +4,12 @@
  * COE Finding: User prompts and agent responses must never leak into exported
  * OTEL span attributes, events, or resource attributes.
  *
- * NOTE: Currently the TS SDK does not emit OTEL spans, so these tests pass
- * trivially with 0 spans. When OTEL is added, these tests will catch any
- * accidental inclusion of user content in spans.
+ * NOTE: The SDK now registers a BaggageSpanProcessor on the ambient
+ * TracerProvider (it never owns the provider/exporter). That processor stamps
+ * ONLY the two routing-experiment string attributes from the request baggage; it
+ * must never copy any request/response payload onto a span. These tests assert
+ * the processor is active (routing-experiment attributes are stamped on spans
+ * created under the request context) while STILL asserting no user content leaks.
  */
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
@@ -16,10 +19,18 @@ import { NodeTracerProvider } from '@opentelemetry/sdk-trace-node'
 import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace-base'
 import * as api from '@opentelemetry/api'
 import { BedrockAgentCoreApp } from '../src/runtime/app.js'
-import type { InvocationHandler } from '../src/runtime/types.js'
+import { runWithContext } from '../src/runtime/context.js'
+import {
+  ensureBaggageProcessorRegistered,
+  BAGGAGE_KEY_EXPERIMENT_ARN,
+  BAGGAGE_KEY_EXPERIMENT_VARIANT,
+} from '../src/runtime/tracing.js'
+import type { InvocationHandler, RequestContext } from '../src/runtime/types.js'
 
 const SENTINEL_PROMPT = 'SENSITIVE_USER_PROMPT_a1b2c3d4e5'
 const SENTINEL_RESPONSE = 'SENSITIVE_AGENT_RESPONSE_f6g7h8i9j0'
+const EXPERIMENT_ARN = 'arn:aws:bedrock-agentcore:us-east-1:123456789012:gateway/g-routing-exp'
+const EXPERIMENT_VARIANT = 'variant-b'
 
 function assertNoSentinelInSpans(spans: ReadonlyArray<any>, sentinels: string[]): void {
   for (const span of spans) {
@@ -191,6 +202,73 @@ describe('OTEL spans must not contain user content', () => {
 
       await provider.forceFlush()
       const spans = exporter.getFinishedSpans()
+      assertNoSentinelInSpans(spans, [SENTINEL_PROMPT, SENTINEL_RESPONSE])
+    })
+  })
+
+  describe('baggage span processor is active without leaking user content', () => {
+    let app: BedrockAgentCoreApp
+    let fastify: any
+
+    beforeEach(async () => {
+      const handler: InvocationHandler = async (req, _context) => {
+        return { response: SENTINEL_RESPONSE, echo: (req as any).prompt }
+      }
+
+      app = new BedrockAgentCoreApp({ invocationHandler: { process: handler } })
+      fastify = (app as any)._app
+      await (app as any)._registerPlugins()
+      ;(app as any)._setupRoutes()
+      await fastify.ready()
+    })
+
+    afterEach(async () => {
+      await fastify.close()
+    })
+
+    it('stamps routing-experiment attributes from the request context, not the payload', async () => {
+      // Invoke with a W3C baggage header carrying the routing-experiment keys plus
+      // a sentinel payload. The processor must stamp only the routing-experiment
+      // attributes and never the prompt/response.
+      await request(fastify.server)
+        .post('/invocations')
+        .set('x-amzn-bedrock-agentcore-runtime-session-id', 'test-session')
+        .set(
+          'baggage',
+          `${BAGGAGE_KEY_EXPERIMENT_ARN}=${encodeURIComponent(EXPERIMENT_ARN)},` +
+            `${BAGGAGE_KEY_EXPERIMENT_VARIANT}=${EXPERIMENT_VARIANT}`
+        )
+        .send({ prompt: SENTINEL_PROMPT })
+        .expect(200)
+
+      // Construction + the invocation above both call ensureBaggageProcessorRegistered;
+      // re-assert here to be explicit that the processor is registered on the provider.
+      ensureBaggageProcessorRegistered()
+
+      // Simulate a handler/agent span created under the request context: the
+      // processor reads routing-experiment values from the active RequestContext.
+      const ctx: RequestContext = {
+        sessionId: 'test-session',
+        headers: {},
+        routingExperimentArn: EXPERIMENT_ARN,
+        routingExperimentVariant: EXPERIMENT_VARIANT,
+        log: fastify.log,
+      }
+      const tracer = api.trace.getTracer('integ-test')
+      runWithContext(ctx, () => {
+        tracer.startSpan('agent-span').end()
+      })
+
+      await provider.forceFlush()
+      const spans = exporter.getFinishedSpans()
+
+      // The processor is active: the agent span carries the routing-experiment attributes.
+      const agentSpan = spans.find((s) => s.name === 'agent-span')
+      expect(agentSpan).toBeDefined()
+      expect(agentSpan!.attributes[BAGGAGE_KEY_EXPERIMENT_ARN]).toBe(EXPERIMENT_ARN)
+      expect(agentSpan!.attributes[BAGGAGE_KEY_EXPERIMENT_VARIANT]).toBe(EXPERIMENT_VARIANT)
+
+      // STILL no user content anywhere in any span.
       assertNoSentinelInSpans(spans, [SENTINEL_PROMPT, SENTINEL_RESPONSE])
     })
   })

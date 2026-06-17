@@ -148,6 +148,7 @@
     "zod": "^4.1.13"
   },
   "peerDependencies": {
+    "@opentelemetry/api": ">=1.9.0",
     "@strands-agents/sdk": ">=0.1.0",
     "ai": ">=6.0.0-beta",
     "playwright": ">=1.56.0",
@@ -155,6 +156,9 @@
     "react-dom": ">=18.0.0"
   },
   "peerDependenciesMeta": {
+    "@opentelemetry/api": {
+      "optional": true
+    },
     "ai": {
       "optional": true
     },
