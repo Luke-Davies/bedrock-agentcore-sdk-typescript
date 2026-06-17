@@ -104,8 +104,8 @@ const agent = new Agent({
 - **Code Interpreter** — Execute Python/JS/TS in a sandbox → [Examples](https://github.com/awslabs/bedrock-agentcore-samples-typescript/tree/main/primitives/tools/code-interpreter)
 - **Browser** — Cloud-based web automation → [Examples](https://github.com/awslabs/bedrock-agentcore-samples-typescript/tree/main/primitives/tools/browser)
 - **Identity** — Manage API keys and OAuth tokens → [Examples](https://github.com/awslabs/bedrock-agentcore-samples-typescript/tree/main/primitives/identity)
-- **Memory** — Persistent knowledge across sessions (coming soon)
-- **Gateway** — Transform APIs into MCP tools (coming soon)
+- **Memory** — Persistent knowledge across sessions: short-term events and long-term semantic records via `MemorySessionManager` (`bedrock-agentcore/memory`), plus a LangGraph `BaseStore` + checkpointer (`bedrock-agentcore/memory/langgraph`)
+- **Gateway tools** — Discover and call gateway-hosted tools via MCP semantic search: `searchTools` (`bedrock-agentcore/gateway`) with a LangGraph binding. Gateway provisioning itself is a control-plane concern (CloudFormation/CDK)
 - **Observability** — OpenTelemetry tracing: auto-registers a span processor on the ambient TracerProvider (works with ADOT auto-instrumentation)
 
 ---
