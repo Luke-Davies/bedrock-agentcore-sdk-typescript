@@ -9,17 +9,22 @@ import {
   ListMemoryRecordsCommand,
   GetMemoryRecordCommand,
   DeleteMemoryRecordCommand,
+  BatchCreateMemoryRecordsCommand,
   BatchDeleteMemoryRecordsCommand,
   ListActorsCommand,
   ListSessionsCommand,
 } from '@aws-sdk/client-bedrock-agentcore'
 import type {
   Branch as SdkBranch,
+  BatchCreateMemoryRecordsInput,
   CreateEventInput,
   FilterInput,
   ListEventsInput,
   ListMemoryRecordsInput,
+  MemoryRecordCreateInput,
   MemoryRecordDeleteInput,
+  MemoryRecordMetadataValue,
+  MemoryRecordOutput,
   PayloadType,
   RetrieveMemoryRecordsInput,
   SearchCriteria,
@@ -204,6 +209,51 @@ export interface ProcessTurnResult {
   response: string
   /** The event created for the USER + ASSISTANT turn. */
   event: Event
+}
+
+/**
+ * A single long-term-memory record to create directly via
+ * {@link MemorySessionManager.createMemoryRecords}.
+ *
+ * Maps to the AWS SDK `MemoryRecordCreateInput` shape. Record content is
+ * TEXT-ONLY: callers wishing to persist structured data must serialize it to a
+ * string (e.g. via `JSON.stringify`) before passing it as `text`.
+ */
+export interface CreateMemoryRecordInput {
+  /**
+   * A client-provided identifier used to correlate this record with its result
+   * in the batch response. Defaults to a generated UUID when omitted.
+   */
+  requestIdentifier?: string | undefined
+  /** The namespace identifiers that categorize/group this memory record. */
+  namespaces: string[]
+  /** The text content to store within the record (text-only). */
+  content: { text: string }
+  /** The record timestamp. Defaults to the current time when omitted. */
+  timestamp?: Date | undefined
+  /** Optional memory-strategy identifier that groups this record. */
+  memoryStrategyId?: string | undefined
+  /** Optional metadata key-value pairs to store with the record. */
+  metadata?: Record<string, MemoryRecordMetadataValue> | undefined
+}
+
+/** Options for {@link MemorySessionManager.createMemoryRecords}. */
+export interface CreateMemoryRecordsOptions {
+  /**
+   * A unique, case-sensitive idempotency token for the batch request. The same
+   * token may be supplied on retries to avoid duplicate record creation.
+   */
+  clientToken?: string | undefined
+}
+
+/**
+ * Result of a batch creation of long-term-memory records.
+ */
+export interface CreateMemoryRecordsResult {
+  /** Records successfully created, with their assigned `memoryRecordId`. */
+  successfulRecords: MemoryRecordOutput[]
+  /** Records that failed to create, with per-record error details. */
+  failedRecords: MemoryRecordOutput[]
 }
 
 /**
@@ -593,6 +643,62 @@ export class MemorySessionManager {
   // ===========================
   // Long-term memory (records)
   // ===========================
+
+  /**
+   * Creates long-term-memory records directly (the data-plane write path),
+   * bypassing the strategy-driven extraction that normally produces records
+   * from conversational events.
+   *
+   * Maps to: `BatchCreateMemoryRecords`.
+   *
+   * Record content is TEXT-ONLY — to persist structured data, serialize it
+   * (e.g. `JSON.stringify`) into {@link CreateMemoryRecordInput.content | content.text}.
+   * Each record may omit `requestIdentifier` (a UUID is generated) and
+   * `timestamp` (defaults to now).
+   *
+   * @param records - The records to create. Must be non-empty.
+   * @param options - Optional idempotency token.
+   * @returns The successful and failed record results from the batch.
+   * @throws Error if `records` is empty.
+   */
+  async createMemoryRecords(
+    records: CreateMemoryRecordInput[],
+    options?: CreateMemoryRecordsOptions
+  ): Promise<CreateMemoryRecordsResult> {
+    if (records.length === 0) {
+      throw new Error('At least one record is required')
+    }
+
+    const sdkRecords: MemoryRecordCreateInput[] = records.map((record) => {
+      const sdkRecord: MemoryRecordCreateInput = {
+        requestIdentifier: record.requestIdentifier ?? randomUUID(),
+        namespaces: record.namespaces,
+        content: { text: record.content.text },
+        timestamp: record.timestamp ?? new Date(),
+      }
+      if (record.memoryStrategyId !== undefined) {
+        sdkRecord.memoryStrategyId = record.memoryStrategyId
+      }
+      if (record.metadata !== undefined) {
+        sdkRecord.metadata = record.metadata
+      }
+      return sdkRecord
+    })
+
+    const input: BatchCreateMemoryRecordsInput = {
+      memoryId: this.memoryId,
+      records: sdkRecords,
+    }
+    if (options?.clientToken !== undefined) {
+      input.clientToken = options.clientToken
+    }
+
+    const response = await this._client.send(new BatchCreateMemoryRecordsCommand(input))
+    return {
+      successfulRecords: response.successfulRecords ?? [],
+      failedRecords: response.failedRecords ?? [],
+    }
+  }
 
   /**
    * Performs a semantic search against long-term memory.

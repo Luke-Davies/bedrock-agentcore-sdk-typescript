@@ -6,6 +6,7 @@ import type {
   Branch as SdkBranch,
   Event as SdkEvent,
   MemoryRecord as SdkMemoryRecord,
+  MemoryRecordOutput as SdkMemoryRecordOutput,
   MemoryRecordSummary as SdkMemoryRecordSummary,
   Role as SdkRole,
   SessionSummary as SdkSessionSummary,
@@ -36,6 +37,13 @@ export type MemoryRecord = SdkMemoryRecord
  * Re-exported from the AWS SDK as this module's public return type.
  */
 export type MemoryRecordSummary = SdkMemoryRecordSummary
+
+/**
+ * Per-record result of a batch create/delete of long-term-memory records,
+ * carrying the assigned `memoryRecordId`, `status`, and any error details.
+ * Re-exported from the AWS SDK as this module's public return type.
+ */
+export type MemoryRecordOutput = SdkMemoryRecordOutput
 
 /**
  * A conversation branch within a session.

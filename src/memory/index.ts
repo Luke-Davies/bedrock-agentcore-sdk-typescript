@@ -28,6 +28,9 @@ export type {
   LlmCallback,
   ProcessTurnWithLlmOptions,
   ProcessTurnResult,
+  CreateMemoryRecordInput,
+  CreateMemoryRecordsOptions,
+  CreateMemoryRecordsResult,
 } from './client.js'
 
 // ===========================
@@ -38,6 +41,7 @@ export type {
   Event,
   MemoryRecord,
   MemoryRecordSummary,
+  MemoryRecordOutput,
   Branch,
   ActorSummary,
   SessionSummary,

@@ -34,6 +34,7 @@ vi.mock('@aws-sdk/client-bedrock-agentcore', () => {
     ListMemoryRecordsCommand: makeCommand('ListMemoryRecordsCommand'),
     GetMemoryRecordCommand: makeCommand('GetMemoryRecordCommand'),
     DeleteMemoryRecordCommand: makeCommand('DeleteMemoryRecordCommand'),
+    BatchCreateMemoryRecordsCommand: makeCommand('BatchCreateMemoryRecordsCommand'),
     BatchDeleteMemoryRecordsCommand: makeCommand('BatchDeleteMemoryRecordsCommand'),
     ListActorsCommand: makeCommand('ListActorsCommand'),
     ListSessionsCommand: makeCommand('ListSessionsCommand'),
@@ -598,6 +599,86 @@ describe('MemorySessionManager', () => {
       const command = mockSend.mock.calls[0]![0] as Command
       expect(command._commandName).toBe('DeleteMemoryRecordCommand')
       expect(command.input.memoryRecordId).toBe('r1')
+    })
+  })
+
+  describe('createMemoryRecords', () => {
+    it('maps inputs to MemoryRecordCreateInput and returns successful/failed records', async () => {
+      const manager = makeManager()
+      mockSend.mockResolvedValueOnce({
+        successfulRecords: [{ memoryRecordId: 'r1', status: 'SUCCEEDED', requestIdentifier: 'req-1' }],
+        failedRecords: [],
+      })
+
+      const ts = new Date('2026-03-03T00:00:00Z')
+      const result = await manager.createMemoryRecords([
+        {
+          requestIdentifier: 'req-1',
+          namespaces: ['support/u1'],
+          content: { text: 'remembered fact' },
+          timestamp: ts,
+          memoryStrategyId: 'strat-1',
+          metadata: { topic: { stringValue: 'billing' } },
+        },
+      ])
+
+      expect(result.successfulRecords).toHaveLength(1)
+      expect(result.failedRecords).toHaveLength(0)
+
+      const command = mockSend.mock.calls[0]![0] as Command
+      expect(command._commandName).toBe('BatchCreateMemoryRecordsCommand')
+      expect(command.input.memoryId).toBe(MEMORY_ID)
+      expect(command.input.records).toEqual([
+        {
+          requestIdentifier: 'req-1',
+          namespaces: ['support/u1'],
+          content: { text: 'remembered fact' },
+          timestamp: ts,
+          memoryStrategyId: 'strat-1',
+          metadata: { topic: { stringValue: 'billing' } },
+        },
+      ])
+    })
+
+    it('generates a requestIdentifier and timestamp when omitted', async () => {
+      const manager = makeManager()
+      mockSend.mockResolvedValueOnce({ successfulRecords: [], failedRecords: [] })
+
+      await manager.createMemoryRecords([{ namespaces: ['ns'], content: { text: 't' } }])
+
+      const command = mockSend.mock.calls[0]![0] as Command
+      const record = command.input.records[0]
+      expect(typeof record.requestIdentifier).toBe('string')
+      expect(record.requestIdentifier.length).toBeGreaterThan(0)
+      expect(record.timestamp).toBeInstanceOf(Date)
+      expect(record.memoryStrategyId).toBeUndefined()
+      expect(record.metadata).toBeUndefined()
+    })
+
+    it('forwards a clientToken when provided', async () => {
+      const manager = makeManager()
+      mockSend.mockResolvedValueOnce({ successfulRecords: [], failedRecords: [] })
+
+      await manager.createMemoryRecords([{ namespaces: ['ns'], content: { text: 't' } }], {
+        clientToken: 'tok-1',
+      })
+
+      const command = mockSend.mock.calls[0]![0] as Command
+      expect(command.input.clientToken).toBe('tok-1')
+    })
+
+    it('throws when records is empty', async () => {
+      const manager = makeManager()
+      await expect(manager.createMemoryRecords([])).rejects.toThrow(/At least one record/)
+      expect(mockSend).not.toHaveBeenCalled()
+    })
+
+    it('tolerates a response missing successful/failed arrays', async () => {
+      const manager = makeManager()
+      mockSend.mockResolvedValueOnce({})
+
+      const result = await manager.createMemoryRecords([{ namespaces: ['ns'], content: { text: 't' } }])
+      expect(result).toEqual({ successfulRecords: [], failedRecords: [] })
     })
   })
 
