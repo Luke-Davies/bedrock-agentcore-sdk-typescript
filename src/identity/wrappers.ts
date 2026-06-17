@@ -12,8 +12,36 @@ import { getContext } from '../runtime/context.js'
 type InitParams<T extends unknown[]> = T extends [...infer Init, unknown] ? Init : never
 
 /**
+ * Resolves the workload access token for a wrapper invocation.
+ *
+ * Uses the config/context token when available; otherwise, when NOT running inside
+ * a container, lazily bootstraps a local-development workload identity; otherwise
+ * throws the in-container guidance error. The local-dev module (and its lazily
+ * imported control-plane client) is only loaded when the bootstrap actually runs,
+ * so normal in-runtime usage never pulls in control-plane code.
+ *
+ * @param existingToken - Token from wrapper config or RequestContext, if any.
+ * @param region - AWS region passed through to the local-dev bootstrap.
+ * @returns A usable workload access token.
+ */
+async function resolveWorkloadToken(existingToken: string | undefined, region?: string): Promise<string> {
+  if (existingToken) {
+    return existingToken
+  }
+  // Lazy import keeps the control-plane client out of the normal in-runtime path.
+  const { resolveWorkloadAccessToken } = await import('./local-dev.js')
+  return resolveWorkloadAccessToken(undefined, region)
+}
+
+/**
  * Wraps an async function to automatically inject OAuth2 access token.
  * The token is injected as the last parameter of the wrapped function.
+ *
+ * When no workload identity token is available from config or the request context,
+ * and the process is not running inside a container/managed runtime, a
+ * local-development workload identity is bootstrapped automatically. Inside a
+ * container with no token, a guidance error is thrown directing you to set the
+ * `X-Amzn-Bedrock-AgentCore-Runtime-User-Id` header.
  *
  * @param config - OAuth2 configuration
  * @returns Function wrapper that injects token as last parameter
@@ -34,7 +62,7 @@ type InitParams<T extends unknown[]> = T extends [...infer Init, unknown] ? Init
  * ```
  */
 export function withAccessToken(config: OAuth2WrapperConfig) {
-  const client = new IdentityClient()
+  const client = new IdentityClient(config.region)
 
   return <TParams extends [...unknown[], string], TReturn>(
     fn: (...args: TParams) => Promise<TReturn>
@@ -42,14 +70,10 @@ export function withAccessToken(config: OAuth2WrapperConfig) {
     return async (...args: InitParams<TParams>): Promise<TReturn> => {
       // Get context and fallback to it if config doesn't provide token
       const context = getContext()
-      const workloadToken = config.workloadIdentityToken ?? context?.workloadAccessToken
-
-      if (!workloadToken) {
-        throw new Error(
-          'workloadIdentityToken not provided and no context available. ' +
-            'Either pass workloadIdentityToken in config or call from within a request handler.'
-        )
-      }
+      const workloadToken = await resolveWorkloadToken(
+        config.workloadIdentityToken ?? context?.workloadAccessToken,
+        config.region
+      )
 
       const token = await client.getOAuth2Token({
         providerName: config.providerName,
@@ -63,6 +87,7 @@ export function withAccessToken(config: OAuth2WrapperConfig) {
         callbackUrl: config.callbackUrl ?? context?.oauth2CallbackUrl,
         customState: config.customState,
         customParameters: config.customParameters,
+        tokenPoller: config.tokenPoller,
       })
 
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -74,6 +99,12 @@ export function withAccessToken(config: OAuth2WrapperConfig) {
 /**
  * Wraps an async function to automatically inject API key.
  * The API key is injected as the last parameter of the wrapped function.
+ *
+ * When no workload identity token is available from config or the request context,
+ * and the process is not running inside a container/managed runtime, a
+ * local-development workload identity is bootstrapped automatically. Inside a
+ * container with no token, a guidance error is thrown directing you to set the
+ * `X-Amzn-Bedrock-AgentCore-Runtime-User-Id` header.
  *
  * @param config - API key configuration
  * @returns Function wrapper that injects API key as last parameter
@@ -92,7 +123,7 @@ export function withAccessToken(config: OAuth2WrapperConfig) {
  * ```
  */
 export function withApiKey(config: ApiKeyWrapperConfig) {
-  const client = new IdentityClient()
+  const client = new IdentityClient(config.region)
 
   return <TParams extends [...unknown[], string], TReturn>(
     fn: (...args: TParams) => Promise<TReturn>
@@ -100,14 +131,10 @@ export function withApiKey(config: ApiKeyWrapperConfig) {
     return async (...args: InitParams<TParams>): Promise<TReturn> => {
       // Get context and fallback to it if config doesn't provide token
       const context = getContext()
-      const workloadToken = config.workloadIdentityToken ?? context?.workloadAccessToken
-
-      if (!workloadToken) {
-        throw new Error(
-          'workloadIdentityToken not provided and no context available. ' +
-            'Either pass workloadIdentityToken in config or call from within a request handler.'
-        )
-      }
+      const workloadToken = await resolveWorkloadToken(
+        config.workloadIdentityToken ?? context?.workloadAccessToken,
+        config.region
+      )
 
       const apiKey = await client.getApiKey({
         providerName: config.providerName,

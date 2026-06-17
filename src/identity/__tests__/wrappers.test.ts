@@ -1,11 +1,31 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { withAccessToken, withApiKey } from '../wrappers.js'
 import { IdentityClient } from '../client.js'
+import * as localDev from '../local-dev.js'
 import { runWithContext } from '../../runtime/context.js'
 import type { RequestContext } from '../../runtime/types.js'
 import type { FastifyBaseLogger } from 'fastify'
 
 vi.mock('../client.js')
+vi.mock('../local-dev.js')
+
+/**
+ * The wrappers resolve a workload token via the lazily-imported local-dev module
+ * when none is supplied. Default the mock so the "no token" path throws the
+ * in-container guidance error, matching prior behavior of refusing to silently
+ * proceed without an explicit token in these tests.
+ */
+function mockLocalDevNoToken(): void {
+  vi.mocked(localDev.resolveWorkloadAccessToken).mockImplementation(async (existing?: string) => {
+    if (existing) {
+      return existing
+    }
+    throw new Error(
+      'Workload access token has not been set. Please specify the ' +
+        'X-Amzn-Bedrock-AgentCore-Runtime-User-Id header and retry.'
+    )
+  })
+}
 
 // Minimal stub satisfying the FastifyBaseLogger shape for RequestContext fixtures.
 const mockLog = {
@@ -21,6 +41,7 @@ const mockLog = {
 describe('withAccessToken', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    mockLocalDevNoToken()
   })
 
   it('injects OAuth2 token as last parameter', async () => {
@@ -55,7 +76,7 @@ describe('withAccessToken', () => {
     })
   })
 
-  it('throws error if workload token not provided', async () => {
+  it('falls back to local-dev resolution when workload token not provided', async () => {
     const wrappedFn = withAccessToken({
       // No workloadIdentityToken provided and no context available
       providerName: 'github',
@@ -65,8 +86,31 @@ describe('withAccessToken', () => {
       return { input, token }
     })
 
-    // Should fail with context error when no token and no context
-    await expect(wrappedFn('test')).rejects.toThrow('workloadIdentityToken not provided and no context available')
+    // With no token and no context the wrapper delegates to local-dev resolution,
+    // which (per the mock) surfaces the runtime guidance error.
+    await expect(wrappedFn('test')).rejects.toThrow('X-Amzn-Bedrock-AgentCore-Runtime-User-Id')
+    expect(localDev.resolveWorkloadAccessToken).toHaveBeenCalledWith(undefined, undefined)
+  })
+
+  it('bootstraps a local-dev token when none provided and not in a container', async () => {
+    vi.mocked(localDev.resolveWorkloadAccessToken).mockResolvedValue('local-dev-token')
+    const mockGetOAuth2Token = vi.fn().mockResolvedValue('oauth2-token-local')
+    vi.spyOn(IdentityClient.prototype, 'getOAuth2Token').mockImplementation(mockGetOAuth2Token)
+
+    const wrappedFn = withAccessToken({
+      providerName: 'github',
+      scopes: ['repo'],
+      authFlow: 'M2M',
+    })(async (input: string, token: string) => {
+      return { input, token }
+    })
+
+    const result = await wrappedFn('test')
+
+    expect(result.token).toBe('oauth2-token-local')
+    expect(mockGetOAuth2Token).toHaveBeenCalledWith(
+      expect.objectContaining({ workloadIdentityToken: 'local-dev-token' })
+    )
   })
 
   it('passes all configuration options to getOAuth2Token', async () => {
@@ -128,6 +172,7 @@ describe('withAccessToken', () => {
 describe('withAccessToken with ON_BEHALF_OF_TOKEN_EXCHANGE flow', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    mockLocalDevNoToken()
   })
 
   it('passes ON_BEHALF_OF_TOKEN_EXCHANGE authFlow to getOAuth2Token', async () => {
@@ -167,6 +212,7 @@ describe('withAccessToken with ON_BEHALF_OF_TOKEN_EXCHANGE flow', () => {
 describe('withAccessToken with resources and audiences', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    mockLocalDevNoToken()
   })
 
   it('passes resources array to getOAuth2Token', async () => {
@@ -305,6 +351,7 @@ describe('withAccessToken with resources and audiences', () => {
 describe('withApiKey', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    mockLocalDevNoToken()
   })
 
   it('injects API key as last parameter', async () => {
@@ -342,7 +389,7 @@ describe('withApiKey', () => {
     await expect(wrappedFn('test')).rejects.toThrow('No API key returned for provider: openai')
   })
 
-  it('throws error if workload token not provided', async () => {
+  it('falls back to local-dev resolution when workload token not provided', async () => {
     const wrappedFn = withApiKey({
       // No workloadIdentityToken provided and no context available
       providerName: 'openai',
@@ -350,8 +397,26 @@ describe('withApiKey', () => {
       return { input, apiKey }
     })
 
-    // Should fail with context error when no token and no context
-    await expect(wrappedFn('test')).rejects.toThrow('workloadIdentityToken not provided and no context available')
+    // With no token and no context the wrapper delegates to local-dev resolution.
+    await expect(wrappedFn('test')).rejects.toThrow('X-Amzn-Bedrock-AgentCore-Runtime-User-Id')
+    expect(localDev.resolveWorkloadAccessToken).toHaveBeenCalledWith(undefined, undefined)
+  })
+
+  it('bootstraps a local-dev token when none provided and not in a container', async () => {
+    vi.mocked(localDev.resolveWorkloadAccessToken).mockResolvedValue('local-dev-token')
+    const mockGetApiKey = vi.fn().mockResolvedValue('api-key-local')
+    vi.spyOn(IdentityClient.prototype, 'getApiKey').mockImplementation(mockGetApiKey)
+
+    const wrappedFn = withApiKey({
+      providerName: 'openai',
+    })(async (input: string, apiKey: string) => {
+      return { input, apiKey }
+    })
+
+    const result = await wrappedFn('test')
+
+    expect(result.apiKey).toBe('api-key-local')
+    expect(mockGetApiKey).toHaveBeenCalledWith(expect.objectContaining({ workloadIdentityToken: 'local-dev-token' }))
   })
 
   it('preserves function parameter types', async () => {
@@ -375,6 +440,7 @@ describe('withApiKey', () => {
 describe('withAccessToken context integration', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    mockLocalDevNoToken()
   })
 
   it('should use workloadIdentityToken from context when not in config', async () => {
@@ -482,7 +548,8 @@ describe('withAccessToken context integration', () => {
     await runWithContext(context, async () => {
       const tool = wrapper(async (_input: string, _token: string) => 'success')
 
-      await expect(tool('test-input')).rejects.toThrow(/workloadIdentityToken.*not provided/i)
+      // No token in config or context -> delegated to local-dev resolution (mocked to throw).
+      await expect(tool('test-input')).rejects.toThrow(/X-Amzn-Bedrock-AgentCore-Runtime-User-Id/i)
     })
   })
 
@@ -603,7 +670,7 @@ describe('withAccessToken context integration', () => {
     })
   })
 
-  it('should throw descriptive error when no token and no context', async () => {
+  it('should delegate to local-dev resolution when no token and no context', async () => {
     const wrapper = withAccessToken({
       // NO workloadIdentityToken
       providerName: 'test-provider',
@@ -614,7 +681,7 @@ describe('withAccessToken context integration', () => {
     // Call WITHOUT runWithContext
     const tool = wrapper(async (_input: string, _token: string) => 'success')
 
-    await expect(tool('test-input')).rejects.toThrow(/workloadIdentityToken.*not provided.*no context available/i)
+    await expect(tool('test-input')).rejects.toThrow(/X-Amzn-Bedrock-AgentCore-Runtime-User-Id/i)
   })
 
   it('should maintain context isolation across concurrent requests', async () => {
@@ -672,6 +739,7 @@ describe('withAccessToken context integration', () => {
 describe('withApiKey context integration', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    mockLocalDevNoToken()
   })
 
   it('should use workloadIdentityToken from context when not in config', async () => {
@@ -755,7 +823,8 @@ describe('withApiKey context integration', () => {
     await runWithContext(context, async () => {
       const tool = wrapper(async (_input: string, _apiKey: string) => 'success')
 
-      await expect(tool('test-input')).rejects.toThrow(/workloadIdentityToken.*not provided/i)
+      // No token in config or context -> delegated to local-dev resolution (mocked to throw).
+      await expect(tool('test-input')).rejects.toThrow(/X-Amzn-Bedrock-AgentCore-Runtime-User-Id/i)
     })
   })
 

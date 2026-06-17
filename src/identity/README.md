@@ -6,6 +6,9 @@ TypeScript SDK for Amazon Bedrock AgentCore Identity - identity and credential m
 
 - **OAuth2 Authentication**: Automatic token fetching for external services (M2M and USER_FEDERATION flows)
 - **API Key Authentication**: Automatic API key retrieval from secure token vault
+- **AWS IAM-signed JWTs**: Mint AWS-signed JWTs via STS `GetWebIdentityToken` for M2M auth with OIDC-validating services
+- **Custom token polling**: Pluggable `TokenPoller` for the USER_FEDERATION polling phase
+- **Local-dev bootstrap**: Automatic workload-identity bootstrap when running outside the AgentCore runtime
 
 ## Installation
 
@@ -95,15 +98,21 @@ Wraps a function to automatically fetch and inject OAuth2 token.
 
 **Config:**
 
-- `workloadIdentityToken` - Workload access token (from context)
+- `workloadIdentityToken` - Workload access token (from context; optional, see local-dev bootstrap)
 - `providerName` - Name of OAuth2 provider
 - `scopes` - OAuth2 scopes to request
-- `authFlow` - 'M2M' or 'USER_FEDERATION'
+- `authFlow` - `'M2M'`, `'USER_FEDERATION'`, or `'ON_BEHALF_OF_TOKEN_EXCHANGE'`
 - `onAuthUrl` - Callback for authorization URL (USER_FEDERATION)
 - `forceAuthentication` - Force re-authentication
 - `callbackUrl` - OAuth2 callback URL
 - `customState` - Custom state for validation
 - `customParameters` - Custom authorization parameters
+- `tokenPoller` - Custom `TokenPoller` for the USER_FEDERATION polling phase (optional)
+- `region` - AWS region (optional; defaults to hardened resolution)
+
+The injected credential is always passed as the **trailing positional argument** of
+the wrapped function. (This is an idiomatic divergence from the Python SDK, which
+injects via a named-kwarg `into` parameter.)
 
 #### withApiKey(config)
 
@@ -113,6 +122,93 @@ Wraps a function to automatically fetch and inject API key.
 
 - `workloadIdentityToken` - Workload access token (from context)
 - `providerName` - Name of API key provider
+- `region` - AWS region (optional; defaults to hardened resolution)
+
+#### withIamAccessToken(config)
+
+Wraps a function to mint an **AWS-signed JWT** via STS `GetWebIdentityToken` and
+inject it as the trailing argument. This is entirely separate from AgentCore Identity
+and workload tokens — no `IdentityClient` or workload token is involved. Use it for
+M2M authentication with external services that validate AWS-signed OIDC tokens.
+
+```typescript
+import { withIamAccessToken } from 'bedrock-agentcore/identity'
+
+const callApi = withIamAccessToken({
+  audience: ['https://api.example.com'],
+  signingAlgorithm: 'ES384', // or 'RS256'; defaults to 'ES384'
+  durationSeconds: 300, // 60..3600; defaults to 300
+  tags: { team: 'platform' }, // optional custom JWT claims
+})(async (query: string, token: string) => {
+  return fetch('https://api.example.com/data', {
+    headers: { Authorization: `Bearer ${token}` },
+  }).then((r) => r.json())
+})
+
+await callApi('hello') // AWS-signed JWT injected automatically
+```
+
+**Config:**
+
+- `audience` (required) - Intended recipient(s); populates the JWT `aud` claim
+- `signingAlgorithm` - `'ES384'` (default) or `'RS256'`
+- `durationSeconds` - Token lifetime, 60..3600 (default 300)
+- `tags` - Optional custom claims as a `Record<string, string>`
+- `region` - AWS region (optional; defaults to hardened resolution)
+
+**Prerequisites:** Enable AWS IAM Outbound Web Identity Federation for your account,
+and grant the execution role `sts:GetWebIdentityToken`. If federation is disabled,
+the wrapper throws a clear error explaining that it must be enabled. The external
+service must be configured to trust your AWS account's issuer URL.
+
+### Custom Token Poller
+
+USER_FEDERATION flows poll AgentCore Identity for the access token after the user
+authorizes. By default a 5-second interval with a 600-second timeout is used
+(`DEFAULT_POLLING_INTERVAL_SECONDS` / `DEFAULT_POLLING_TIMEOUT_SECONDS`). Supply a
+custom `tokenPoller` via `withAccessToken` config to override the behaviour:
+
+```typescript
+import { withAccessToken, DefaultApiTokenPoller, type TokenPoller } from 'bedrock-agentcore/identity'
+
+const myPoller: TokenPoller = {
+  async pollForToken() {
+    // custom backoff / timeout logic; resolve with the token when ready
+    return 'token'
+  },
+}
+
+const tool = withAccessToken({
+  providerName: 'github',
+  scopes: ['repo'],
+  authFlow: 'USER_FEDERATION',
+  tokenPoller: myPoller,
+})(async (input: string, token: string) => {
+  /* ... */
+})
+```
+
+### Local-Development Bootstrap
+
+When running **outside** the AgentCore runtime (e.g. on a developer machine) no
+workload access token is injected. In that case, if neither `withAccessToken`/`withApiKey`
+config nor the request context provides a `workloadIdentityToken`, and the process is
+**not** running inside a container, the SDK automatically bootstraps a local-development
+workload identity:
+
+1. Reads/writes `.agentcore.json` in the current working directory.
+2. Creates a workload identity via the control plane (only if not already persisted).
+3. Mints a random user id.
+4. Obtains a workload access token via the data plane.
+
+This is the only place the Identity SDK touches the control plane, and the
+control-plane client is imported lazily — normal in-runtime usage never loads it.
+
+When running **inside a container** (detected via `DOCKER_CONTAINER=1` or the presence
+of `/.dockerenv`) with no workload token, the bootstrap is skipped and a guidance error
+is thrown instead, directing you to set the `X-Amzn-Bedrock-AgentCore-Runtime-User-Id`
+header on SIGV4 inbound requests (see the
+[AgentCore runtime OAuth docs](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/runtime-oauth.html)).
 
 ## How It Works
 

@@ -21,5 +21,14 @@
 // Higher-order functions for wrapping tools
 export { withAccessToken, withApiKey } from './wrappers.js'
 
+// AWS IAM-signed JWT injection (STS GetWebIdentityToken)
+export { withIamAccessToken } from './iam.js'
+
+// Identity client (for 3LO session completion and direct token/api-key access)
+export { IdentityClient } from './client.js'
+
+// Token polling abstraction and default implementation
+export { DefaultApiTokenPoller, DEFAULT_POLLING_INTERVAL_SECONDS, DEFAULT_POLLING_TIMEOUT_SECONDS } from './poller.js'
+
 // All type definitions
 export * from './types.js'

@@ -3,9 +3,11 @@ import { IdentityClient } from '../client.js'
 
 describe('IdentityClient', () => {
   let originalEnv: string | undefined
+  let originalDefaultEnv: string | undefined
 
   beforeEach(() => {
     originalEnv = process.env.AWS_REGION
+    originalDefaultEnv = process.env.AWS_DEFAULT_REGION
     process.env.AWS_REGION = 'us-west-2' // Set default for tests
   })
 
@@ -15,25 +17,35 @@ describe('IdentityClient', () => {
     } else {
       delete process.env.AWS_REGION
     }
+    if (originalDefaultEnv) {
+      process.env.AWS_DEFAULT_REGION = originalDefaultEnv
+    } else {
+      delete process.env.AWS_DEFAULT_REGION
+    }
   })
 
   describe('constructor', () => {
     it('should initialize with custom region', () => {
       const client = new IdentityClient('us-east-1')
       expect(client).toBeDefined()
+      expect(client.region).toBe('us-east-1')
     })
 
     it('should use AWS_REGION environment variable when no region provided', () => {
       process.env.AWS_REGION = 'eu-west-1'
       const client = new IdentityClient()
-      expect(client).toBeDefined()
+      expect(client.region).toBe('eu-west-1')
     })
 
-    it('should throw error when no region or env var', () => {
+    it('should fall back to AWS_DEFAULT_REGION when AWS_REGION is unset', () => {
       delete process.env.AWS_REGION
-      expect(() => new IdentityClient()).toThrow(
-        'AWS region must be specified either as a parameter or via AWS_REGION environment variable'
-      )
+      process.env.AWS_DEFAULT_REGION = 'ap-southeast-2'
+      const client = new IdentityClient()
+      expect(client.region).toBe('ap-southeast-2')
+    })
+
+    it('should reject a malformed region (SSRF hardening)', () => {
+      expect(() => new IdentityClient('not a region')).toThrow(/Invalid AWS region/)
     })
 
     it('should initialize data plane client', () => {
@@ -405,6 +417,73 @@ describe('IdentityClient', () => {
           workloadIdentityToken: 'workload-token',
         })
       ).rejects.toThrow('API Error')
+    })
+  })
+
+  describe('completeResourceTokenAuth', () => {
+    it('maps a UserTokenIdentifier to the userToken member', async () => {
+      const client = new IdentityClient()
+      const mockSend = vi.fn().mockResolvedValue({})
+      ;(client as any).dataPlaneClient.send = mockSend
+
+      await client.completeResourceTokenAuth('session-uri-1', { type: 'userToken', userToken: 'user-jwt' })
+
+      const command = mockSend.mock.calls[0]![0]
+      expect(command.input).toEqual({
+        sessionUri: 'session-uri-1',
+        userIdentifier: { userToken: 'user-jwt' },
+      })
+    })
+
+    it('maps a UserIdIdentifier to the userId member', async () => {
+      const client = new IdentityClient()
+      const mockSend = vi.fn().mockResolvedValue({})
+      ;(client as any).dataPlaneClient.send = mockSend
+
+      await client.completeResourceTokenAuth('session-uri-2', { type: 'userId', userId: 'user-123' })
+
+      const command = mockSend.mock.calls[0]![0]
+      expect(command.input).toEqual({
+        sessionUri: 'session-uri-2',
+        userIdentifier: { userId: 'user-123' },
+      })
+    })
+
+    it('propagates API errors', async () => {
+      const client = new IdentityClient()
+      const mockSend = vi.fn().mockRejectedValue(new Error('Complete Error'))
+      ;(client as any).dataPlaneClient.send = mockSend
+
+      await expect(
+        client.completeResourceTokenAuth('session-uri-3', { type: 'userId', userId: 'user-123' })
+      ).rejects.toThrow('Complete Error')
+    })
+  })
+
+  describe('getOAuth2Token - custom tokenPoller', () => {
+    it('uses an injected tokenPoller for the USER_FEDERATION polling phase', async () => {
+      const client = new IdentityClient()
+      const mockSend = vi.fn().mockResolvedValue({
+        authorizationUrl: 'https://auth.example.com',
+        sessionUri: 'session-xyz',
+      })
+      ;(client as any).dataPlaneClient.send = mockSend
+
+      const pollForToken = vi.fn().mockResolvedValue('custom-polled-token')
+      const customPoller = { pollForToken }
+
+      const token = await client.getOAuth2Token({
+        providerName: 'test-provider',
+        scopes: ['read'],
+        authFlow: 'USER_FEDERATION',
+        workloadIdentityToken: 'workload-token',
+        tokenPoller: customPoller,
+      })
+
+      expect(token).toBe('custom-polled-token')
+      expect(pollForToken).toHaveBeenCalledTimes(1)
+      // Only the initial send happened; the custom poller owns subsequent polling.
+      expect(mockSend).toHaveBeenCalledTimes(1)
     })
   })
 })
