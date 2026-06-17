@@ -1,4 +1,4 @@
-export { Browser } from './client.js'
+export { Browser, withBrowserSession } from './client.js'
 export type {
   BrowserClientConfig,
   SessionInfo,
@@ -14,9 +14,22 @@ export type {
   ResourceLocation,
   BrowserExtension,
   ProfileConfiguration,
+  EnterprisePolicy,
+  EnterprisePolicyType,
+  Certificate,
+  CertificateLocation,
+  SecretsManagerLocation,
   SessionConfiguration,
   WebSocketConnection,
   SessionStatus,
   BrowserOperationResult,
 } from './types.js'
-export { DEFAULT_IDENTIFIER, DEFAULT_SESSION_NAME, DEFAULT_TIMEOUT } from './types.js'
+export {
+  DEFAULT_IDENTIFIER,
+  DEFAULT_SESSION_NAME,
+  DEFAULT_TIMEOUT,
+  DEFAULT_LIVE_VIEW_PRESIGNED_URL_TIMEOUT,
+  MAX_LIVE_VIEW_PRESIGNED_URL_TIMEOUT,
+  VIEWPORT_PRESETS,
+  certificateFromSecretArn,
+} from './types.js'

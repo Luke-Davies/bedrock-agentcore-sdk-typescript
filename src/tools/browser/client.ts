@@ -26,7 +26,15 @@ import type {
   UpdateStreamResponse,
   BrowserSessionStreams,
 } from './types.js'
-import { DEFAULT_IDENTIFIER, DEFAULT_SESSION_NAME, DEFAULT_TIMEOUT, DEFAULT_REGION } from './types.js'
+import {
+  DEFAULT_IDENTIFIER,
+  DEFAULT_SESSION_NAME,
+  DEFAULT_TIMEOUT,
+  DEFAULT_LIVE_VIEW_PRESIGNED_URL_TIMEOUT,
+  MAX_LIVE_VIEW_PRESIGNED_URL_TIMEOUT,
+} from './types.js'
+import { DEFAULT_REGION, getDataPlaneEndpoint, validateRegion } from '../../_utils/endpoints.js'
+import { buildUserAgentSuffix } from '../../_utils/user-agent.js'
 
 /**
  * Base client for AWS Bedrock AgentCore Browser service.
@@ -63,13 +71,18 @@ export class Browser {
    * @param config - Configuration options for the client
    */
   constructor(config: BrowserClientConfig) {
-    this.region = config.region ?? process.env.AWS_REGION ?? DEFAULT_REGION
+    // Validate the region up front so malformed regions are rejected before
+    // they can be interpolated into endpoint hostnames (SSRF defense-in-depth).
+    this.region = validateRegion(config.region ?? process.env.AWS_REGION ?? DEFAULT_REGION)
     this.identifier = config.identifier ?? DEFAULT_IDENTIFIER
     this._credentialsProvider = config.credentialsProvider
 
     this._client = new BedrockAgentCoreClient({
       region: this.region,
+      endpoint: getDataPlaneEndpoint(this.region),
+      customUserAgent: buildUserAgentSuffix(config.integrationSource),
       ...(this._credentialsProvider && { credentials: this._credentialsProvider }),
+      ...config.clientConfig,
     })
   }
 
@@ -79,6 +92,14 @@ export class Browser {
 
   /**
    * Starts a new browser session.
+   *
+   * Note: unlike the Python SDK, this throws if a session is already active.
+   * This is an intentional, safer divergence that prevents silently leaking the
+   * previous session — call {@link Browser.stopSession} first to start a new one.
+   *
+   * Optional `enterprisePolicies` (Chromium enterprise policies at `RECOMMENDED`
+   * enforcement) and `certificates` (trusted root CA certificates from Secrets
+   * Manager) are supported as data-plane start inputs.
    *
    * @param params - Optional parameters for session configuration
    * @returns Information about the started session
@@ -110,6 +131,8 @@ export class Browser {
       ...(params?.proxyConfiguration && { proxyConfiguration: params.proxyConfiguration }),
       ...(params?.extensions && { extensions: params.extensions }),
       ...(params?.profileConfiguration && { profileConfiguration: params.profileConfiguration }),
+      ...(params?.enterprisePolicies && { enterprisePolicies: params.enterprisePolicies }),
+      ...(params?.certificates && { certificates: params.certificates }),
     } as StartBrowserSessionCommandInput
 
     // Start the session
@@ -368,21 +391,56 @@ export class Browser {
   }
 
   /**
+   * Takes control of the browser away from automation by disabling the
+   * automation stream.
+   *
+   * Convenience sugar over {@link Browser.updateBrowserStream} with
+   * `streamStatus: 'DISABLED'`. Useful for handing control to a human operator
+   * viewing the live-view stream.
+   *
+   * @returns Updated stream information
+   *
+   * @throws Error if no session is active
+   */
+  async takeControl(): Promise<UpdateStreamResponse> {
+    return this.updateBrowserStream({ streamStatus: 'DISABLED' })
+  }
+
+  /**
+   * Releases control back to automation by enabling the automation stream.
+   *
+   * Convenience sugar over {@link Browser.updateBrowserStream} with
+   * `streamStatus: 'ENABLED'`.
+   *
+   * @returns Updated stream information
+   *
+   * @throws Error if no session is active
+   */
+  async releaseControl(): Promise<UpdateStreamResponse> {
+    return this.updateBrowserStream({ streamStatus: 'ENABLED' })
+  }
+
+  /**
    * Generates a presigned HTTPS URL for the browser live-view (DCV streaming).
    * Uses SigV4 presigning with query parameters — suitable for browser-side
    * WebSocket connections where custom headers cannot be sent.
    *
-   * @param expiresIn - URL expiration in seconds (default: 300)
+   * @param expiresIn - URL expiration in seconds (default and max: 300)
    * @returns Presigned HTTPS URL string
    *
    * @throws Error if no session is active
+   * @throws Error if `expiresIn` exceeds the maximum (300 seconds)
    */
-  async generateLiveViewUrl(expiresIn = 300): Promise<string> {
+  async generateLiveViewUrl(expiresIn = DEFAULT_LIVE_VIEW_PRESIGNED_URL_TIMEOUT): Promise<string> {
+    if (expiresIn > MAX_LIVE_VIEW_PRESIGNED_URL_TIMEOUT) {
+      throw new Error(`Expiry timeout cannot exceed ${MAX_LIVE_VIEW_PRESIGNED_URL_TIMEOUT} seconds, got ${expiresIn}`)
+    }
+
     if (!this._session) {
       throw new Error('No active session. Call startSession() first.')
     }
 
-    const host = `bedrock-agentcore.${this.region}.amazonaws.com`
+    const host = new URL(getDataPlaneEndpoint(this.region)).host
     const path = `/browser-streams/${this.identifier}/sessions/${this._session.sessionId}/live-view`
 
     const credentialsProvider = this._credentialsProvider ?? fromNodeProviderChain()
@@ -425,8 +483,10 @@ export class Browser {
       throw new Error('No active session. Call startSession() first.')
     }
 
-    // Construct WebSocket URL
-    const host = `bedrock-agentcore.${this.region}.amazonaws.com`
+    // Construct WebSocket URL. Use the data-plane endpoint helper so the
+    // hostname honors BEDROCK_AGENTCORE_DATA_PLANE_ENDPOINT overrides and the
+    // region is validated (SSRF defense-in-depth).
+    const host = new URL(getDataPlaneEndpoint(this.region)).host
     const path = `/browser-streams/${this.identifier}/sessions/${this._session.sessionId}/automation`
     const wsUrl = `wss://${host}${path}`
 
@@ -468,5 +528,53 @@ export class Browser {
       url: wsUrl,
       headers,
     }
+  }
+
+  /**
+   * Disposes the browser session when used with `await using`.
+   *
+   * Stops the active session (idempotent), allowing the client to be used as
+   * an async-disposable resource.
+   *
+   * @example
+   * ```typescript
+   * await using browser = new Browser({ region: 'us-west-2' })
+   * await browser.startSession()
+   * // session is automatically stopped at the end of the block
+   * ```
+   */
+  async [Symbol.asyncDispose](): Promise<void> {
+    await this.stopSession()
+  }
+}
+
+/**
+ * Runs a callback with a started browser session, guaranteeing the session is
+ * stopped afterwards even if the callback throws. Mirrors the Python SDK's
+ * `browser_session` context manager.
+ *
+ * @param config - Browser client configuration
+ * @param fn - Callback invoked with the started {@link Browser} instance
+ * @param params - Optional session start parameters
+ * @returns The value returned by `fn`
+ *
+ * @example
+ * ```typescript
+ * const url = await withBrowserSession({ region: 'us-west-2' }, async (browser) => {
+ *   return browser.generateLiveViewUrl()
+ * })
+ * ```
+ */
+export async function withBrowserSession<T>(
+  config: BrowserClientConfig,
+  fn: (browser: Browser) => Promise<T>,
+  params?: StartSessionParams
+): Promise<T> {
+  const browser = new Browser(config)
+  await browser.startSession(params)
+  try {
+    return await fn(browser)
+  } finally {
+    await browser.stopSession()
   }
 }

@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { CodeInterpreter } from '../client.js'
+import { FileNotFoundError } from '../types.js'
 
 // Mock AWS SDK
 const mockSessionIds = new Map<string, string>()
@@ -71,6 +72,32 @@ vi.mock('@aws-sdk/client-bedrock-agentcore', () => {
               blob: new Uint8Array([0x48, 0x65, 0x6c, 0x6c, 0x6f]), // "Hello"
             },
           }))
+          return Promise.resolve({
+            result: { content },
+            isError: false,
+          })
+        }
+        // Return resource array (text or binary) for download-style reads.
+        if (args.paths.some((p: string) => p.endsWith('.resource'))) {
+          const content = args.paths.map((path: string) =>
+            path.includes('binary')
+              ? {
+                  type: 'resource',
+                  resource: {
+                    uri: `file://${path}`,
+                    mimeType: 'application/octet-stream',
+                    blob: new Uint8Array([0x48, 0x69]), // "Hi"
+                  },
+                }
+              : {
+                  type: 'resource',
+                  resource: {
+                    uri: `file://${path}`,
+                    mimeType: 'text/plain',
+                    text: `Resource content of ${path}`,
+                  },
+                }
+          )
           return Promise.resolve({
             result: { content },
             isError: false,
@@ -614,6 +641,163 @@ describe('CodeInterpreter', () => {
 
       expect(response).toBeDefined()
       expect(response.items).toBeInstanceOf(Array)
+    })
+  })
+
+  describe('client hardening', () => {
+    it('wires a data-plane endpoint and bedrock-agentcore user agent', async () => {
+      const { BedrockAgentCoreClient } = await import('@aws-sdk/client-bedrock-agentcore')
+      vi.mocked(BedrockAgentCoreClient).mockClear()
+
+      new CodeInterpreter({ region: 'us-east-1' })
+
+      const config = vi.mocked(BedrockAgentCoreClient).mock.calls[0]![0] as Record<string, unknown>
+      expect(config.endpoint).toBe('https://bedrock-agentcore.us-east-1.amazonaws.com')
+      expect(String(config.customUserAgent)).toContain('bedrock-agentcore/')
+    })
+
+    it('tags the user agent with the integration source', async () => {
+      const { BedrockAgentCoreClient } = await import('@aws-sdk/client-bedrock-agentcore')
+      vi.mocked(BedrockAgentCoreClient).mockClear()
+
+      new CodeInterpreter({ region: 'us-east-1', integrationSource: 'langgraph' })
+
+      const config = vi.mocked(BedrockAgentCoreClient).mock.calls[0]![0] as Record<string, unknown>
+      expect(String(config.customUserAgent)).toContain('integration_source=langgraph')
+    })
+  })
+
+  describe('installPackages', () => {
+    let interpreter: CodeInterpreter
+
+    beforeEach(() => {
+      interpreter = new CodeInterpreter({ region: 'us-east-1' })
+    })
+
+    it('runs pip install for valid packages', async () => {
+      const result = await interpreter.installPackages(['pandas', 'numpy'])
+
+      expect(result).toContain('pip install pandas numpy')
+    })
+
+    it('supports version specifiers and extras', async () => {
+      const result = await interpreter.installPackages(['pandas>=2.0', 'requests[security]'])
+
+      expect(result).toContain('pip install pandas>=2.0 requests[security]')
+    })
+
+    it('adds --upgrade when requested', async () => {
+      const result = await interpreter.installPackages(['pandas'], { upgrade: true })
+
+      expect(result).toContain('pip install --upgrade pandas')
+    })
+
+    it('throws when no packages provided', async () => {
+      await expect(interpreter.installPackages([])).rejects.toThrow('At least one package name')
+    })
+
+    it('rejects invalid package names', async () => {
+      await expect(interpreter.installPackages(['valid', 'bad name; rm -rf /'])).rejects.toThrow('Invalid package name')
+    })
+  })
+
+  describe('uploadFile / uploadFiles', () => {
+    let interpreter: CodeInterpreter
+
+    beforeEach(() => {
+      interpreter = new CodeInterpreter({ region: 'us-east-1' })
+    })
+
+    it('uploads a text file', async () => {
+      const result = await interpreter.uploadFile('data.csv', 'a,b\n1,2', {
+        description: 'CSV data',
+      })
+
+      expect(result).toContain('Files written successfully')
+    })
+
+    it('uploads binary content', async () => {
+      const result = await interpreter.uploadFile('image.png', new Uint8Array([1, 2, 3]))
+
+      expect(result).toContain('Files written successfully')
+    })
+
+    it('uploads multiple files with mixed content', async () => {
+      const result = await interpreter.uploadFiles([
+        { path: 'data.csv', content: 'a,b', description: 'data' },
+        { path: 'logo.bin', content: new Uint8Array([9, 9]) },
+      ])
+
+      expect(result).toContain('Files written successfully')
+    })
+
+    it('rejects absolute paths', async () => {
+      await expect(interpreter.uploadFile('/etc/passwd', 'x')).rejects.toThrow('must be relative')
+    })
+
+    it('rejects absolute paths in uploadFiles', async () => {
+      await expect(
+        interpreter.uploadFiles([
+          { path: 'ok.txt', content: 'a' },
+          { path: '/abs.txt', content: 'b' },
+        ])
+      ).rejects.toThrow('must be relative')
+    })
+  })
+
+  describe('downloadFile / downloadFiles', () => {
+    let interpreter: CodeInterpreter
+
+    beforeEach(() => {
+      interpreter = new CodeInterpreter({ region: 'us-east-1' })
+    })
+
+    it('downloads a text file as a string', async () => {
+      const content = await interpreter.downloadFile('report.resource')
+
+      expect(typeof content).toBe('string')
+      expect(content).toBe('Resource content of report.resource')
+    })
+
+    it('downloads a binary file as a Uint8Array', async () => {
+      const content = await interpreter.downloadFile('binary.resource')
+
+      expect(content).toBeInstanceOf(Uint8Array)
+      expect(Array.from(content as Uint8Array)).toEqual([0x48, 0x69])
+    })
+
+    it('downloads multiple files into a typed map', async () => {
+      const files = await interpreter.downloadFiles(['one.resource', 'binary.resource'])
+
+      expect(files.get('one.resource')).toBe('Resource content of one.resource')
+      expect(files.get('binary.resource')).toBeInstanceOf(Uint8Array)
+    })
+
+    it('throws FileNotFoundError when the file is missing', async () => {
+      await expect(interpreter.downloadFile('non-existent.txt')).rejects.toBeInstanceOf(FileNotFoundError)
+    })
+  })
+
+  describe('clearContext', () => {
+    it('runs executeCode with the clearContext flag', async () => {
+      const interpreter = new CodeInterpreter({ region: 'us-east-1' })
+
+      const result = await interpreter.clearContext()
+
+      expect(result).toBeDefined()
+      expect(result).toContain('Context cleared')
+    })
+  })
+
+  describe('asyncDispose', () => {
+    it('stops the session on disposal', async () => {
+      const interpreter = new CodeInterpreter({ region: 'us-east-1' })
+      await interpreter.startSession()
+
+      const stopSpy = vi.spyOn(interpreter, 'stopSession')
+      await interpreter[Symbol.asyncDispose]()
+
+      expect(stopSpy).toHaveBeenCalled()
     })
   })
 })

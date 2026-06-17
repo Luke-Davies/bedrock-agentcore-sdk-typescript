@@ -23,8 +23,19 @@ import type {
   ListSessionsParams,
   ListSessionsResponse,
   SessionSummary,
+  InstallPackagesOptions,
+  UploadFileOptions,
+  UploadFileSpec,
 } from './types.js'
-import { DEFAULT_IDENTIFIER, DEFAULT_SESSION_NAME, DEFAULT_TIMEOUT, DEFAULT_REGION } from './types.js'
+import {
+  DEFAULT_IDENTIFIER,
+  DEFAULT_SESSION_NAME,
+  DEFAULT_TIMEOUT,
+  VALID_PACKAGE_NAME,
+  FileNotFoundError,
+} from './types.js'
+import { DEFAULT_REGION, getDataPlaneEndpoint } from '../../_utils/endpoints.js'
+import { buildUserAgentSuffix } from '../../_utils/user-agent.js'
 
 /**
  * Client for AWS Bedrock Code Interpreter.
@@ -55,6 +66,7 @@ export class CodeInterpreter {
   private _client: BedrockAgentCoreClient
   private _session: SessionInfo | null = null
   private _credentialsProvider: AwsCredentialIdentityProvider | undefined = undefined
+  private _fileDescriptions: Map<string, string> = new Map()
 
   /**
    * Creates a new CodeInterpreter instance.
@@ -68,6 +80,8 @@ export class CodeInterpreter {
 
     this._client = new BedrockAgentCoreClient({
       region: this.region,
+      endpoint: getDataPlaneEndpoint(this.region),
+      customUserAgent: buildUserAgentSuffix(config.integrationSource),
       ...(this._credentialsProvider && { credentials: this._credentialsProvider }),
       ...config.clientConfig,
     })
@@ -501,6 +515,251 @@ export class CodeInterpreter {
   }
 
   // ===========================
+  // Convenience Methods
+  // ===========================
+
+  /**
+   * Install Python packages in the sandbox via `pip install`.
+   *
+   * Convenience wrapper around {@link executeCommand}. Each package specifier is
+   * validated against an allowlist pattern (ported from the Python SDK) before
+   * being passed to pip, rejecting names that could inject extra shell tokens.
+   * Automatically creates a session if one doesn't exist.
+   *
+   * @param packages - Package specifiers to install. May include version
+   *   constraints (e.g. `['pandas>=2.0', 'numpy', 'scikit-learn==1.3.0']`).
+   * @param options - Optional install options (e.g. `upgrade`).
+   * @returns The raw command output.
+   * @throws Error if `packages` is empty or any package name is invalid.
+   *
+   * @example
+   * ```typescript
+   * await interpreter.installPackages(['pandas', 'matplotlib'])
+   * await interpreter.installPackages(['pandas'], { upgrade: true })
+   * ```
+   */
+  async installPackages(packages: string[], options?: InstallPackagesOptions): Promise<string> {
+    if (!packages || packages.length === 0) {
+      throw new Error('At least one package name must be provided')
+    }
+
+    for (const pkg of packages) {
+      if (!VALID_PACKAGE_NAME.test(pkg)) {
+        throw new Error(`Invalid package name: ${pkg}`)
+      }
+    }
+
+    const upgradeFlag = options?.upgrade ? '--upgrade ' : ''
+    const command = `pip install ${upgradeFlag}${packages.join(' ')}`
+
+    return this.executeCommand({ command })
+  }
+
+  /**
+   * Upload a single file to the sandbox.
+   *
+   * Convenience wrapper around the underlying `writeFiles` operation that
+   * accepts text (`string`) or binary (`Uint8Array`/`Buffer`) content and an
+   * optional semantic description (stored as local metadata). Automatically
+   * creates a session if one doesn't exist.
+   *
+   * @param path - Relative file path (e.g. `'data.csv'`). Absolute paths
+   *   starting with `/` are rejected.
+   * @param content - File content as text or binary.
+   * @param options - Optional metadata (e.g. `description`).
+   * @returns The raw write result.
+   * @throws Error if `path` is absolute.
+   *
+   * @example
+   * ```typescript
+   * await interpreter.uploadFile('data.csv', 'a,b\n1,2', {
+   *   description: 'CSV with columns a, b',
+   * })
+   * await interpreter.uploadFile('image.png', pngBytes)
+   * ```
+   */
+  async uploadFile(path: string, content: string | Uint8Array, options?: UploadFileOptions): Promise<string> {
+    return this.uploadFiles([
+      {
+        path,
+        content,
+        ...(options?.description !== undefined && { description: options.description }),
+      },
+    ])
+  }
+
+  /**
+   * Upload multiple files to the sandbox in a single atomic operation.
+   *
+   * Convenience wrapper around the underlying `writeFiles` operation supporting
+   * mixed text and binary content with optional per-file descriptions.
+   * Automatically creates a session if one doesn't exist.
+   *
+   * @param files - Files to upload. Each may use text or binary content and an
+   *   optional `description`.
+   * @returns The raw write result.
+   * @throws Error if any `path` is absolute.
+   *
+   * @example
+   * ```typescript
+   * await interpreter.uploadFiles([
+   *   { path: 'data.csv', content: csv, description: 'Sales data' },
+   *   { path: 'logo.png', content: pngBytes },
+   * ])
+   * ```
+   */
+  async uploadFiles(files: UploadFileSpec[]): Promise<string> {
+    for (const file of files) {
+      if (file.path.startsWith('/')) {
+        throw new Error(
+          `Path must be relative, not absolute. Got: ${file.path}. ` +
+            "Use paths like 'data.csv' or 'scripts/analysis.py'."
+        )
+      }
+    }
+
+    if (!this._session) {
+      await this.startSession()
+    }
+
+    try {
+      const command = new InvokeCodeInterpreterCommand({
+        codeInterpreterIdentifier: this.identifier,
+        sessionId: this._session!.sessionId,
+        name: 'writeFiles',
+        arguments: {
+          content: files.map((f) =>
+            typeof f.content === 'string'
+              ? { path: f.path, text: f.content }
+              : { path: f.path, blob: Buffer.isBuffer(f.content) ? new Uint8Array(f.content) : f.content }
+          ),
+        },
+      })
+
+      const response = await this._client.send(command)
+
+      // Record descriptions as local metadata (parity with Python SDK).
+      for (const f of files) {
+        if (f.description !== undefined) {
+          this._fileDescriptions.set(f.path, f.description)
+        }
+      }
+
+      // Returns raw content string from AWS
+      return await this._parseInvokeResponse(response)
+    } catch (error) {
+      return `Error: ${error instanceof Error ? error.message : 'Upload failed'}`
+    }
+  }
+
+  /**
+   * Download a single file from the sandbox with a typed return.
+   *
+   * Reads the file and returns its content as a `string` for text files or a
+   * `Uint8Array` for binary files. Automatically creates a session if one
+   * doesn't exist.
+   *
+   * @param path - Path of the file to download.
+   * @returns The file content (`string` for text, `Uint8Array` for binary).
+   * @throws {@link FileNotFoundError} If the file does not exist or cannot be read.
+   *
+   * @example
+   * ```typescript
+   * const csv = await interpreter.downloadFile('output/results.csv')
+   * const bytes = await interpreter.downloadFile('chart.png') // Uint8Array
+   * ```
+   */
+  async downloadFile(path: string): Promise<string | Uint8Array> {
+    const files = await this.downloadFiles([path])
+    const content = files.get(path)
+    if (content === undefined) {
+      throw new FileNotFoundError(`Could not read file: ${path}`)
+    }
+    return content
+  }
+
+  /**
+   * Download multiple files from the sandbox with typed values.
+   *
+   * Reads the files and returns a map from path to content, where each value is
+   * a `string` for text files or a `Uint8Array` for binary files. Automatically
+   * creates a session if one doesn't exist.
+   *
+   * @param paths - Paths of the files to download.
+   * @returns A map from file path to content.
+   * @throws {@link FileNotFoundError} If none of the requested files could be read.
+   *
+   * @example
+   * ```typescript
+   * const files = await interpreter.downloadFiles(['data.csv', 'chart.png'])
+   * const csv = files.get('data.csv') // string
+   * ```
+   */
+  async downloadFiles(paths: string[]): Promise<Map<string, string | Uint8Array>> {
+    if (!this._session) {
+      await this.startSession()
+    }
+
+    const command = new InvokeCodeInterpreterCommand({
+      codeInterpreterIdentifier: this.identifier,
+      sessionId: this._session!.sessionId,
+      name: 'readFiles',
+      arguments: {
+        paths,
+      },
+    })
+
+    const response = await this._client.send(command)
+    const files = await this._extractResourceFiles(response)
+
+    if (files.size === 0) {
+      throw new FileNotFoundError(`Could not read file(s): ${paths.join(', ')}`)
+    }
+
+    return files
+  }
+
+  /**
+   * Clear the Python execution context, resetting all variable state.
+   *
+   * Convenience wrapper that runs a no-op snippet with the `clearContext` flag
+   * set, removing previously defined variables, imports, and functions. Only
+   * affects the Python context; JavaScript/TypeScript contexts are unchanged.
+   *
+   * @returns The raw execution output.
+   *
+   * @example
+   * ```typescript
+   * await interpreter.executeCode({ code: 'x = 10' })
+   * await interpreter.clearContext()
+   * await interpreter.executeCode({ code: 'print(x)' }) // NameError
+   * ```
+   */
+  async clearContext(): Promise<string> {
+    return this.executeCode({
+      code: '# Context cleared',
+      language: 'python',
+      clearContext: true,
+    })
+  }
+
+  /**
+   * Disposes the interpreter by stopping any active session.
+   *
+   * Enables `await using` syntax for symmetric lifecycle management.
+   *
+   * @example
+   * ```typescript
+   * await using interpreter = new CodeInterpreter({ region: 'us-west-2' })
+   * await interpreter.executeCode({ code: 'print("hi")' })
+   * // session stopped automatically at end of scope
+   * ```
+   */
+  async [Symbol.asyncDispose](): Promise<void> {
+    await this.stopSession()
+  }
+
+  // ===========================
   // Private Helpers
   // ===========================
 
@@ -595,5 +854,50 @@ export class CodeInterpreter {
     }
 
     return JSON.stringify(resource)
+  }
+
+  /**
+   * Extract file resources from a readFiles response into a typed path-to-content
+   * map. Text resources map to `string`; binary resources map to `Uint8Array`.
+   * Handles both the streaming and direct `result.content` response shapes.
+   */
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  private async _extractResourceFiles(response: any): Promise<Map<string, string | Uint8Array>> {
+    const files = new Map<string, string | Uint8Array>()
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const collect = (content: any): void => {
+      if (!Array.isArray(content)) {
+        return
+      }
+      for (const item of content) {
+        if (item?.type !== 'resource' || !item.resource) {
+          continue
+        }
+        const resource = item.resource
+        const path = typeof resource.uri === 'string' ? resource.uri.replace(/^file:\/\//, '') : ''
+        if (!path) {
+          continue
+        }
+        if (resource.text !== undefined) {
+          files.set(path, resource.text)
+        } else if (resource.blob !== undefined) {
+          const blob = resource.blob
+          files.set(path, blob instanceof Uint8Array ? blob : new Uint8Array(Buffer.from(blob)))
+        }
+      }
+    }
+
+    if (response.stream) {
+      for await (const event of response.stream) {
+        if (event.result?.content) {
+          collect(event.result.content)
+        }
+      }
+    } else if (response.result?.content) {
+      collect(response.result.content)
+    }
+
+    return files
   }
 }

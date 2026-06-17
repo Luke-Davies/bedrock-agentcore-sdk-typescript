@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { Browser } from '../client.js'
+import { Browser, withBrowserSession } from '../client.js'
+import { certificateFromSecretArn, VIEWPORT_PRESETS } from '../types.js'
 import type { SessionConfiguration } from '../types.js'
 
 // Track session state for mocking
@@ -724,6 +725,172 @@ describe('Browser', () => {
 
       const lastCall = commandSpy.mock.calls[commandSpy.mock.calls.length - 1]
       expect(lastCall![0]!.proxyConfiguration).toEqual(malformedProxy)
+    })
+  })
+
+  describe('enterprise policies and certificates', () => {
+    let client: Browser
+
+    beforeEach(() => {
+      client = new Browser({ region: 'us-east-1' })
+    })
+
+    it('passes enterprisePolicies through to StartBrowserSession', async () => {
+      const enterprisePolicies = [
+        {
+          location: { s3: { bucket: 'policy-bucket', prefix: 'policy.json' } },
+          type: 'RECOMMENDED' as const,
+        },
+      ]
+
+      const StartBrowserSessionCommand = (await import('@aws-sdk/client-bedrock-agentcore')).StartBrowserSessionCommand
+      const commandSpy = vi.mocked(StartBrowserSessionCommand)
+
+      await client.startSession({ sessionName: 'policy-test', enterprisePolicies })
+
+      const lastCall = commandSpy.mock.calls[commandSpy.mock.calls.length - 1]
+      expect(lastCall![0]!.enterprisePolicies).toEqual(enterprisePolicies)
+    })
+
+    it('passes certificates through to StartBrowserSession', async () => {
+      const certificates = [certificateFromSecretArn('arn:aws:secretsmanager:us-east-1:123:secret:root-ca')]
+
+      const StartBrowserSessionCommand = (await import('@aws-sdk/client-bedrock-agentcore')).StartBrowserSessionCommand
+      const commandSpy = vi.mocked(StartBrowserSessionCommand)
+
+      await client.startSession({ sessionName: 'cert-test', certificates })
+
+      const lastCall = commandSpy.mock.calls[commandSpy.mock.calls.length - 1]
+      expect(lastCall![0]!.certificates).toEqual(certificates)
+    })
+
+    it('omits enterprisePolicies and certificates when not provided', async () => {
+      const StartBrowserSessionCommand = (await import('@aws-sdk/client-bedrock-agentcore')).StartBrowserSessionCommand
+      const commandSpy = vi.mocked(StartBrowserSessionCommand)
+
+      await client.startSession({ sessionName: 'no-extras' })
+
+      const lastCall = commandSpy.mock.calls[commandSpy.mock.calls.length - 1]
+      expect(lastCall![0]).not.toHaveProperty('enterprisePolicies')
+      expect(lastCall![0]).not.toHaveProperty('certificates')
+    })
+
+    it('certificateFromSecretArn builds a Secrets Manager certificate', () => {
+      const cert = certificateFromSecretArn('arn:aws:secretsmanager:us-east-1:123:secret:abc')
+      expect(cert).toEqual({
+        location: { secretsManager: { secretArn: 'arn:aws:secretsmanager:us-east-1:123:secret:abc' } },
+      })
+    })
+  })
+
+  describe('viewport presets', () => {
+    let client: Browser
+
+    beforeEach(() => {
+      client = new Browser({ region: 'us-east-1' })
+    })
+
+    it('exposes the expected preset dimensions', () => {
+      expect(VIEWPORT_PRESETS.desktop_hd).toEqual({ width: 1920, height: 1080 })
+      expect(VIEWPORT_PRESETS.desktop_4k).toEqual({ width: 3840, height: 2160 })
+      expect(VIEWPORT_PRESETS.laptop).toEqual({ width: 1366, height: 768 })
+      expect(VIEWPORT_PRESETS.tablet).toEqual({ width: 768, height: 1024 })
+      expect(VIEWPORT_PRESETS.mobile).toEqual({ width: 375, height: 667 })
+    })
+
+    it('can be passed as a viewport to startSession', async () => {
+      const StartBrowserSessionCommand = (await import('@aws-sdk/client-bedrock-agentcore')).StartBrowserSessionCommand
+      const commandSpy = vi.mocked(StartBrowserSessionCommand)
+
+      await client.startSession({ viewport: VIEWPORT_PRESETS.mobile })
+
+      const lastCall = commandSpy.mock.calls[commandSpy.mock.calls.length - 1]
+      expect(lastCall![0]!.viewPort).toEqual({ width: 375, height: 667 })
+    })
+  })
+
+  describe('generateLiveViewUrl expiry cap', () => {
+    let client: Browser
+
+    beforeEach(() => {
+      client = new Browser({ region: 'us-east-1' })
+    })
+
+    it('throws when expiresIn exceeds the 300 second maximum', async () => {
+      await client.startSession()
+      await expect(client.generateLiveViewUrl(301)).rejects.toThrow('Expiry timeout cannot exceed 300 seconds, got 301')
+    })
+
+    it('allows the maximum expiry of 300 seconds', async () => {
+      await client.startSession()
+      const url = await client.generateLiveViewUrl(300)
+      expect(url).toContain('live-view')
+    })
+
+    it('validates expiry before checking for an active session', async () => {
+      await expect(client.generateLiveViewUrl(600)).rejects.toThrow(/Expiry timeout cannot exceed/)
+    })
+  })
+
+  describe('takeControl / releaseControl', () => {
+    let client: Browser
+
+    beforeEach(() => {
+      client = new Browser({ region: 'us-east-1' })
+    })
+
+    it('takeControl disables the automation stream', async () => {
+      await client.startSession()
+      const result = await client.takeControl()
+      expect(result.streamStatus).toBe('DISABLED')
+    })
+
+    it('releaseControl enables the automation stream', async () => {
+      await client.startSession()
+      const result = await client.releaseControl()
+      expect(result.streamStatus).toBe('ENABLED')
+    })
+
+    it('takeControl throws when no active session', async () => {
+      await expect(client.takeControl()).rejects.toThrow(/Browser ID and Session ID must be provided/)
+    })
+  })
+
+  describe('region validation (hardening)', () => {
+    it('rejects a malformed region in the constructor', () => {
+      expect(() => new Browser({ region: 'x@attacker.com:443/#' })).toThrow(/Invalid AWS region/)
+    })
+
+    it('accepts a well-formed region', () => {
+      expect(() => new Browser({ region: 'eu-west-2' })).not.toThrow()
+    })
+  })
+
+  describe('withBrowserSession', () => {
+    it('starts a session, runs the callback, then stops the session', async () => {
+      const stopSpy = vi.spyOn(Browser.prototype, 'stopSession')
+
+      const result = await withBrowserSession({ region: 'us-east-1' }, async (browser) => {
+        expect(browser).toBeInstanceOf(Browser)
+        return browser.generateLiveViewUrl()
+      })
+
+      expect(result).toContain('live-view')
+      expect(stopSpy).toHaveBeenCalled()
+      stopSpy.mockRestore()
+    })
+
+    it('stops the session even if the callback throws', async () => {
+      const stopSpy = vi.spyOn(Browser.prototype, 'stopSession')
+
+      await expect(
+        withBrowserSession({ region: 'us-east-1' }, async () => {
+          throw new Error('boom')
+        })
+      ).rejects.toThrow('boom')
+
+      expect(stopSpy).toHaveBeenCalled()
+      stopSpy.mockRestore()
     })
   })
 })

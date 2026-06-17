@@ -45,6 +45,13 @@ export interface CodeInterpreterConfig {
   credentialsProvider?: AwsCredentialIdentityProvider
 
   /**
+   * Optional integration-source identifier appended to the User-Agent suffix
+   * for telemetry (e.g. `'langgraph'`, `'vercel-ai'`). Used to track which
+   * framework integration originated the request.
+   */
+  integrationSource?: string
+
+  /**
    * Optional AWS SDK client configuration for advanced use cases.
    */
   clientConfig?: Partial<BedrockAgentCoreClientConfig>
@@ -508,6 +515,66 @@ export interface RemoveFilesResult {
 }
 
 // ===========================
+// Convenience Operations
+// ===========================
+
+/**
+ * Options for installing Python packages.
+ */
+export interface InstallPackagesOptions {
+  /**
+   * When `true`, adds the `--upgrade` flag to update already-installed
+   * packages.
+   * Defaults to false
+   */
+  upgrade?: boolean
+}
+
+/**
+ * Options for uploading a single file.
+ */
+export interface UploadFileOptions {
+  /**
+   * Optional semantic description of the file contents, stored as local
+   * metadata to help downstream LLM context. Not sent to the sandbox.
+   */
+  description?: string
+}
+
+/**
+ * A single file to upload to the sandbox.
+ *
+ * Content may be text (`string`) or binary (`Uint8Array`/`Buffer`).
+ */
+export interface UploadFileSpec {
+  /**
+   * Relative file path (e.g. `'data.csv'`). Absolute paths starting with `/`
+   * are rejected.
+   */
+  path: string
+
+  /**
+   * File content as text (`string`) or binary (`Uint8Array`/`Buffer`).
+   */
+  content: string | Uint8Array
+
+  /**
+   * Optional semantic description stored as local metadata.
+   */
+  description?: string
+}
+
+/**
+ * Error thrown when a requested file cannot be found or read from the sandbox.
+ */
+export class FileNotFoundError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'FileNotFoundError'
+  }
+}
+
+// ===========================
 // Zod Schemas for Validation
 // ===========================
 
@@ -563,3 +630,12 @@ export const DEFAULT_TIMEOUT = 900
  * Default session name.
  */
 export const DEFAULT_SESSION_NAME = 'default'
+
+/**
+ * Allowlist pattern for valid pip package specifiers (ported from the Python
+ * SDK's `VALID_PACKAGE_NAME`). Accepts a package name, optional extras
+ * (`pkg[extra]`), and an optional version specifier (e.g. `pandas>=2.0`,
+ * `numpy`, `scikit-learn==1.3.0`).
+ */
+export const VALID_PACKAGE_NAME =
+  /^[a-zA-Z0-9]([a-zA-Z0-9._-]*[a-zA-Z0-9])?(\[.*\])?(==|>=|<=|!=|~=|>|<)?[a-zA-Z0-9.*]*$/

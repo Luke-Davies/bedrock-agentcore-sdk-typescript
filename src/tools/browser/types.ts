@@ -1,3 +1,4 @@
+import type { BedrockAgentCoreClientConfig } from '@aws-sdk/client-bedrock-agentcore'
 import type { AwsCredentialIdentityProvider } from '@aws-sdk/types'
 
 /**
@@ -19,6 +20,17 @@ export const DEFAULT_TIMEOUT = 3600
  * Default AWS region.
  */
 export const DEFAULT_REGION = 'us-west-2'
+
+/**
+ * Default expiry (in seconds) for a presigned live-view URL.
+ */
+export const DEFAULT_LIVE_VIEW_PRESIGNED_URL_TIMEOUT = 300
+
+/**
+ * Maximum allowed expiry (in seconds) for a presigned live-view URL.
+ * The service rejects presigned live-view URLs with a longer lifetime.
+ */
+export const MAX_LIVE_VIEW_PRESIGNED_URL_TIMEOUT = 300
 
 /**
  * Configuration options for BrowserClient.
@@ -52,6 +64,20 @@ export interface BrowserClientConfig {
    * ```
    */
   credentialsProvider?: AwsCredentialIdentityProvider
+
+  /**
+   * Optional integration-source identifier appended to the User-Agent suffix
+   * for telemetry (e.g. `'langgraph'`, `'vercel-ai'`). Used to track which
+   * framework integration originated the request.
+   */
+  integrationSource?: string
+
+  /**
+   * Optional AWS SDK client configuration for advanced use cases.
+   * Merged over the defaults this client computes (region, endpoint,
+   * customUserAgent, credentials).
+   */
+  clientConfig?: Partial<BedrockAgentCoreClientConfig>
 }
 
 /**
@@ -90,10 +116,26 @@ export interface StartSessionParams {
    * Profile configuration for the browser session.
    */
   profileConfiguration?: ProfileConfiguration
+
+  /**
+   * Chromium enterprise policies to apply to the browser session, at
+   * `RECOMMENDED` enforcement level (the recommended level for StartBrowserSession;
+   * `MANAGED` is reserved for browser provisioning). Up to 10 policy files.
+   */
+  enterprisePolicies?: EnterprisePolicy[]
+
+  /**
+   * Trusted root CA certificates to install in the browser session.
+   * Each certificate is sourced from an AWS Secrets Manager secret; use
+   * {@link certificateFromSecretArn} for the common case.
+   */
+  certificates?: Certificate[]
 }
 
 /**
  * Viewport configuration for browser sessions.
+ *
+ * Common presets are available via {@link VIEWPORT_PRESETS}.
  */
 export interface ViewportConfig {
   /**
@@ -106,6 +148,28 @@ export interface ViewportConfig {
    */
   height: number
 }
+
+/**
+ * Common viewport presets, mirroring the Python SDK's
+ * `ViewportConfiguration` class methods.
+ *
+ * @example
+ * ```typescript
+ * await browser.startSession({ viewport: VIEWPORT_PRESETS.desktop_hd })
+ * ```
+ */
+export const VIEWPORT_PRESETS = {
+  /** Standard HD desktop viewport (1920x1080). */
+  desktop_hd: { width: 1920, height: 1080 },
+  /** 4K desktop viewport (3840x2160). */
+  desktop_4k: { width: 3840, height: 2160 },
+  /** Standard laptop viewport (1366x768). */
+  laptop: { width: 1366, height: 768 },
+  /** Tablet viewport (768x1024). */
+  tablet: { width: 768, height: 1024 },
+  /** Mobile viewport (375x667). */
+  mobile: { width: 375, height: 667 },
+} as const satisfies Record<string, ViewportConfig>
 
 /**
  * Basic authentication credentials stored in AWS Secrets Manager.
@@ -237,6 +301,78 @@ export interface ProfileConfiguration {
    * Identifier for the browser profile.
    */
   profileIdentifier: string
+}
+
+/**
+ * Enforcement level for a browser enterprise policy.
+ *
+ * `RECOMMENDED` is the recommended level for StartBrowserSession; `MANAGED`
+ * is reserved for browser provisioning (control plane).
+ */
+export type EnterprisePolicyType = 'MANAGED' | 'RECOMMENDED'
+
+/**
+ * Browser enterprise policy (Chromium enterprise policy file).
+ */
+export interface EnterprisePolicy {
+  /**
+   * Location of the enterprise policy file (S3).
+   */
+  location: ResourceLocation
+
+  /**
+   * Enforcement level. Defaults to `RECOMMENDED` for StartBrowserSession when omitted.
+   */
+  type?: EnterprisePolicyType
+}
+
+/**
+ * AWS Secrets Manager location of a certificate.
+ */
+export interface SecretsManagerLocation {
+  /**
+   * ARN of the Secrets Manager secret containing the certificate.
+   */
+  secretArn: string
+}
+
+/**
+ * Location from which to retrieve a certificate. Currently supports
+ * AWS Secrets Manager.
+ */
+export interface CertificateLocation {
+  /**
+   * Secrets Manager location of the certificate.
+   */
+  secretsManager: SecretsManagerLocation
+}
+
+/**
+ * A trusted root CA certificate to install in the browser session.
+ */
+export interface Certificate {
+  /**
+   * Location of the certificate.
+   */
+  location: CertificateLocation
+}
+
+/**
+ * Builds a {@link Certificate} sourced from an AWS Secrets Manager secret ARN,
+ * mirroring the Python SDK's `Certificate.from_secret_arn`.
+ *
+ * @param secretArn - ARN of the Secrets Manager secret containing the certificate.
+ * @returns A {@link Certificate} suitable for `startSession({ certificates })`.
+ *
+ * @example
+ * ```typescript
+ * await browser.startSession({
+ *   certificates: [certificateFromSecretArn('arn:aws:secretsmanager:...:secret:root-ca')],
+ * })
+ * ```
+ */
+export function certificateFromSecretArn(secretArn: string): Certificate {
+  return { location: { secretsManager: { secretArn } } }
 }
 
 /**

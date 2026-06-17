@@ -21,7 +21,13 @@ export type {
   ListFilesResult,
   RemoveFilesParams,
   RemoveFilesResult,
+  InstallPackagesOptions,
+  UploadFileOptions,
+  UploadFileSpec,
 } from './types.js'
+
+// Errors and runtime exports
+export { FileNotFoundError } from './types.js'
 
 // Zod schemas for validation
 export {
@@ -35,4 +41,5 @@ export {
   DEFAULT_IDENTIFIER,
   DEFAULT_TIMEOUT,
   DEFAULT_SESSION_NAME,
+  VALID_PACKAGE_NAME,
 } from './types.js'
