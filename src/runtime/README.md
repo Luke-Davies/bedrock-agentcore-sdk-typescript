@@ -483,6 +483,117 @@ agent, use [`@ag-ui/langgraph`](https://www.npmjs.com/package/@ag-ui/langgraph) 
 events and yield them from your `AGUIApp` handler. This SDK intentionally does not ship a
 separate LangGraph adapter.
 
+## A2A Protocol
+
+The A2A serving primitive exposes any [A2A protocol](https://a2a-protocol.org) agent over a
+Bedrock-compatible HTTP server. Like the Python SDK, it is **framework-agnostic**: it works with
+**any** [`@a2a-js/sdk`](https://www.npmjs.com/package/@a2a-js/sdk) `AgentExecutor` — the SDK does
+not bundle a framework adapter. It builds an [Express](https://expressjs.com) app that serves:
+
+- `POST /` — A2A JSON-RPC (`message/send`, `message/stream`, `tasks/*`, …)
+- `GET /.well-known/agent-card.json` — the agent card
+- `GET /ping` — Bedrock-style health check (`{ status, time_of_last_update }`)
+
+It lives at its own entry point and is **not** exported from `bedrock-agentcore/runtime`, so the
+base runtime never loads `@a2a-js/sdk` or `express`. Import it from the
+`bedrock-agentcore/runtime/a2a` subpath.
+
+### Installation
+
+`@a2a-js/sdk` and `express` are optional peer dependencies — install them only when you use the
+A2A serving primitive:
+
+```bash
+npm install @a2a-js/sdk express
+```
+
+If they are missing, `buildA2AApp`/`serveA2A` throw an actionable error explaining how to install
+them.
+
+### Usage
+
+```typescript
+import { serveA2A } from 'bedrock-agentcore/runtime/a2a'
+import type { AgentExecutor } from '@a2a-js/sdk/server'
+
+const executor: AgentExecutor = {
+  async execute(requestContext, eventBus) {
+    // The AgentCore RequestContext (session id, forwardable headers, OAuth2
+    // callback URL, workload token, routing-experiment baggage) is available
+    // here and inside any identity/tool calls via getContext().
+    eventBus.publish({
+      kind: 'message',
+      role: 'agent',
+      messageId: crypto.randomUUID(),
+      parts: [{ kind: 'text', text: 'Hello from A2A' }],
+      contextId: requestContext.contextId,
+    })
+    eventBus.finished()
+  },
+  async cancelTask() {
+    // Handle cancellation.
+  },
+}
+
+// Auto-detects the host (0.0.0.0 inside a container, else 127.0.0.1) and
+// listens on port 9000 by default.
+serveA2A(executor, { port: 9000 })
+```
+
+The agent card is built automatically by introspecting the executor (`executor.agent.name` /
+`executor.agent.description`, with generic fallbacks). Pass `agentCard` to override it. The card's
+`url` is taken from the `AGENTCORE_RUNTIME_URL` environment variable when set (defaulting to
+`http://localhost:9000/`); a provided card's `url` is overridden by that env var when present.
+
+Build a `runtime/invocations` URL for a deployed agent from its ARN with `buildRuntimeUrl`:
+
+```typescript
+import { buildRuntimeUrl } from 'bedrock-agentcore/runtime/a2a'
+
+buildRuntimeUrl('arn:aws:bedrock-agentcore:us-east-1:123456789012:runtime/my-agent-abc')
+// 'https://bedrock-agentcore.us-east-1.amazonaws.com/runtimes/arn%3A...%2Fmy-agent-abc/invocations'
+```
+
+The region is taken from the optional second argument or extracted from the ARN; it is validated
+(guarding against SSRF via a crafted region) and the ARN is URL-encoded into the path.
+
+For tests or embedding, use `buildA2AApp(executor, options?)` to get the configured Express app
+(for example, to drive it with [supertest](https://www.npmjs.com/package/supertest)); `serveA2A`
+is `buildA2AApp` followed by `app.listen(...)`.
+
+### Bedrock context
+
+Every request runs inside a `runWithContext(...)` scope established by an Express middleware (the
+TypeScript equivalent of the Python SDK's `BedrockCallContextBuilder`), so `getContext()` returns
+the per-request `RequestContext` throughout the executor and any identity/tool calls it makes.
+`@a2a-js/sdk`'s own context hook is a narrow `UserBuilder` (`req -> User`), so the Bedrock context
+is injected via this middleware rather than that hook.
+
+### LangGraph agents
+
+There is no official `@a2a-js/sdk` LangGraph executor. To serve a
+[LangGraph](https://langchain-ai.github.io/langgraphjs/) agent over A2A, wrap it in your own
+`AgentExecutor` — sketch:
+
+```typescript
+import type { AgentExecutor } from '@a2a-js/sdk/server'
+
+const langGraphExecutor: AgentExecutor = {
+  async execute(requestContext, eventBus) {
+    // 1. Pull the user's text from requestContext.userMessage.parts.
+    // 2. Invoke / stream your compiled LangGraph graph.
+    // 3. For each chunk, eventBus.publish({ kind: 'message', role: 'agent', ... })
+    //    (or publish Task / TaskStatusUpdateEvent objects for task semantics).
+    // 4. eventBus.finished() when the run completes.
+  },
+  async cancelTask(taskId, eventBus) {
+    // Stop the run and publish a final 'canceled' status event.
+  },
+}
+```
+
+This SDK intentionally does not ship a full LangGraph adapter.
+
 ## AWS Bedrock AgentCore Runtime Integration
 
 When deploying to AWS Bedrock AgentCore Runtime:
