@@ -31,6 +31,8 @@ import {
   DEFAULT_K_TURNS,
   DEFAULT_LIST_EVENTS_MAX_RESULTS,
   DEFAULT_LIST_MEMORY_RECORDS_MAX_RESULTS,
+  DEFAULT_RELEVANCE_SCORE,
+  DEFAULT_RETRIEVAL_TOP_K,
   DEFAULT_SEARCH_MAX_RESULTS,
   DEFAULT_TOP_K,
   MAX_METADATA_FILTERS,
@@ -49,6 +51,7 @@ import type {
   MemoryRecord,
   MemorySessionManagerConfig,
   MemoryMetadataFilter,
+  RetrievalConfig,
   SessionSummary,
 } from './types.js'
 import { MESSAGE_ROLES } from './constants.js'
@@ -165,6 +168,41 @@ export interface ListLongTermMemoryRecordsOptions {
   strategyId?: string | undefined
   /** Maximum number of records to return. */
   maxResults?: number | undefined
+}
+
+/**
+ * A callback that produces an assistant response from the user input and the
+ * long-term-memory records retrieved for the turn.
+ *
+ * May be synchronous or asynchronous.
+ */
+export type LlmCallback = (userInput: string, memories: MemoryRecord[]) => Promise<string> | string
+
+/** Options for {@link MemorySessionManager.processTurnWithLlm}. */
+export interface ProcessTurnWithLlmOptions {
+  /**
+   * Namespace-keyed retrieval configuration. Each key is a namespace template
+   * (supporting the `{actorId}`, `{sessionId}`, `{strategyId}` and
+   * `{memoryStrategyId}` placeholders); each value tunes the retrieval for that
+   * namespace. Omit (or pass `{}`) to skip retrieval entirely.
+   */
+  retrievalConfig?: Record<string, RetrievalConfig> | undefined
+  /** Produces the assistant response from the user input and retrieved memories. */
+  llmCallback: LlmCallback
+  /** Optional event timestamp for the stored turn. Defaults to the current time. */
+  eventTimestamp?: Date | undefined
+  /** Optional custom key-value metadata to attach to the stored event. */
+  metadata?: Record<string, EventMetadataValue> | undefined
+}
+
+/** Result of {@link MemorySessionManager.processTurnWithLlm}. */
+export interface ProcessTurnResult {
+  /** The de-duplicated long-term-memory records retrieved for the turn. */
+  memories: MemoryRecord[]
+  /** The assistant response produced by the LLM callback. */
+  response: string
+  /** The event created for the USER + ASSISTANT turn. */
+  event: Event
 }
 
 /**
@@ -698,6 +736,10 @@ export class MemorySessionManager {
    * Paginates `ListMemoryRecords` for the namespace then issues
    * `BatchDeleteMemoryRecords` in chunks of {@link BATCH_DELETE_CHUNK_SIZE}.
    *
+   * Note: this deletes ALL records in the namespace. (The Python SDK silently
+   * caps deletion at 10 records due to its default page size; deleting every
+   * record here is a deliberate, documented divergence.)
+   *
    * @param namespace - The exact-match namespace to delete records from.
    * @returns The aggregated successful and failed deletion results.
    */
@@ -728,6 +770,83 @@ export class MemorySessionManager {
     }
 
     return { successfulRecords: allSuccessful, failedRecords: allFailed }
+  }
+
+  // ===========================
+  // Turn orchestration
+  // ===========================
+
+  /**
+   * Processes a conversational turn end-to-end: retrieves relevant long-term
+   * memories, invokes an LLM callback to produce the assistant response, then
+   * persists the USER + ASSISTANT turn to short-term memory.
+   *
+   * This is a framework-agnostic convenience that composes the existing public
+   * {@link MemorySessionManager.searchLongTermMemories} and
+   * {@link MemorySessionManager.addTurns} methods; it issues no new SDK calls.
+   * Framework integrations (e.g. LangGraph) typically orchestrate the LLM
+   * in-graph and call `searchLongTermMemories` + `addTurns` directly instead.
+   *
+   * For each entry in `options.retrievalConfig`, the namespace template key is
+   * resolved by substituting `{actorId}`, `{sessionId}`, `{strategyId}` and
+   * `{memoryStrategyId}` (the latter two from the config's `strategyId`, or the
+   * empty string), a semantic search is run, and results are filtered by the
+   * config's `relevanceScore` (a value of `0` or less disables filtering).
+   *
+   * @param actorId - Actor identifier.
+   * @param sessionId - Session identifier.
+   * @param userInput - The user's message for this turn.
+   * @param options - Retrieval config, LLM callback, and optional event details.
+   * @returns The retrieved memories, the assistant response, and the stored event.
+   */
+  async processTurnWithLlm(
+    actorId: string,
+    sessionId: string,
+    userInput: string,
+    options: ProcessTurnWithLlmOptions
+  ): Promise<ProcessTurnResult> {
+    const retrievalConfig = options.retrievalConfig ?? {}
+
+    const memories: MemoryRecord[] = []
+    for (const [namespaceTemplate, cfg] of Object.entries(retrievalConfig)) {
+      const strategyId = cfg.strategyId ?? ''
+      const namespace = namespaceTemplate
+        .replace(/\{actorId\}/g, actorId)
+        .replace(/\{sessionId\}/g, sessionId)
+        .replace(/\{strategyId\}/g, strategyId)
+        .replace(/\{memoryStrategyId\}/g, strategyId)
+
+      const records = await this.searchLongTermMemories(cfg.retrievalQuery ?? userInput, {
+        namespace,
+        topK: cfg.topK ?? DEFAULT_RETRIEVAL_TOP_K,
+        ...(cfg.strategyId ? { strategyId: cfg.strategyId } : {}),
+      })
+
+      const threshold = cfg.relevanceScore ?? DEFAULT_RELEVANCE_SCORE
+      for (const record of records) {
+        const score = (record as MemoryRecord & { score?: number | undefined }).score ?? 0
+        if (threshold <= 0 || score >= threshold) {
+          memories.push(record)
+        }
+      }
+    }
+
+    const response = await options.llmCallback(userInput, memories)
+
+    const event = await this.addTurns(
+      actorId,
+      sessionId,
+      [
+        { type: 'conversational', text: userInput, role: 'USER' },
+        { type: 'conversational', text: response, role: 'ASSISTANT' },
+      ],
+      {
+        ...(options.eventTimestamp ? { eventTimestamp: options.eventTimestamp } : {}),
+        ...(options.metadata ? { metadata: options.metadata } : {}),
+      }
+    )
+
+    return { memories, response, event }
   }
 
   // ===========================
@@ -978,6 +1097,11 @@ export class MemorySession {
   /** Delegates to {@link MemorySessionManager.deleteMemoryRecord}. */
   deleteMemoryRecord(recordId: string): Promise<void> {
     return this._manager.deleteMemoryRecord(recordId)
+  }
+
+  /** Delegates to {@link MemorySessionManager.processTurnWithLlm}. */
+  processTurnWithLlm(userInput: string, options: ProcessTurnWithLlmOptions): Promise<ProcessTurnResult> {
+    return this._manager.processTurnWithLlm(this.actorId, this.sessionId, userInput, options)
   }
 
   /** Returns an {@link Actor} handle for this session's actor. */

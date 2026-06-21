@@ -25,6 +25,9 @@ export type {
   GetLastKTurnsOptions,
   SearchLongTermMemoriesOptions,
   ListLongTermMemoryRecordsOptions,
+  LlmCallback,
+  ProcessTurnWithLlmOptions,
+  ProcessTurnResult,
 } from './client.js'
 
 // ===========================
@@ -89,6 +92,8 @@ export type { NamespaceParams } from './namespace.js'
 export {
   MESSAGE_ROLES,
   DEFAULT_TOP_K,
+  DEFAULT_RETRIEVAL_TOP_K,
+  DEFAULT_RELEVANCE_SCORE,
   DEFAULT_SEARCH_MAX_RESULTS,
   DEFAULT_LIST_MEMORY_RECORDS_MAX_RESULTS,
   DEFAULT_LIST_EVENTS_MAX_RESULTS,

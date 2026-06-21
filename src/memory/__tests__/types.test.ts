@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { MessageRoleSchema, InputMessageSchema, RetrievalConfigSchema } from '../types.js'
-import { DEFAULT_TOP_K } from '../constants.js'
+import { DEFAULT_RETRIEVAL_TOP_K, DEFAULT_RELEVANCE_SCORE } from '../constants.js'
 
 describe('MessageRoleSchema', () => {
   it('accepts every supported role', () => {
@@ -35,10 +35,10 @@ describe('InputMessageSchema', () => {
 })
 
 describe('RetrievalConfigSchema', () => {
-  it('defaults topK to DEFAULT_TOP_K', () => {
+  it('defaults topK and relevanceScore to the Python-aligned defaults', () => {
     const parsed = RetrievalConfigSchema.parse({})
-    expect(parsed.topK).toBe(DEFAULT_TOP_K)
-    expect(parsed.relevanceScore).toBe(0)
+    expect(parsed.topK).toBe(DEFAULT_RETRIEVAL_TOP_K)
+    expect(parsed.relevanceScore).toBe(DEFAULT_RELEVANCE_SCORE)
   })
 
   it('accepts explicit values', () => {

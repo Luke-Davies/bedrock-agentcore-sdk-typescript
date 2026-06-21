@@ -654,6 +654,239 @@ describe('MemorySessionManager', () => {
     })
   })
 
+  describe('processTurnWithLlm', () => {
+    let manager: MemorySessionManager
+
+    beforeEach(() => {
+      manager = makeManager()
+    })
+
+    // Scripts mockSend so RetrieveMemoryRecords returns `records` and
+    // CreateEvent returns a stored event; everything else returns {}.
+    function scriptRetrievalAndCreate(records: Array<Record<string, unknown>>): void {
+      mockSend.mockImplementation((command: Command) => {
+        if (command._commandName === 'RetrieveMemoryRecordsCommand') {
+          return Promise.resolve({ memoryRecordSummaries: records })
+        }
+        if (command._commandName === 'CreateEventCommand') {
+          return Promise.resolve({ event: { eventId: 'ev-1', memoryId: MEMORY_ID } })
+        }
+        return Promise.resolve({})
+      })
+    }
+
+    it('retrieves per namespace with template substitution', async () => {
+      scriptRetrievalAndCreate([{ memoryRecordId: 'r1', score: 0.9 }])
+
+      await manager.processTurnWithLlm('actor-1', 'session-1', 'hello', {
+        retrievalConfig: {
+          'support/{actorId}/{sessionId}/{strategyId}/{memoryStrategyId}': { strategyId: 'strat-7' },
+        },
+        llmCallback: () => 'hi there',
+      })
+
+      const retrieveCall = mockSend.mock.calls
+        .map((c) => c[0] as Command)
+        .find((c) => c._commandName === 'RetrieveMemoryRecordsCommand')!
+      expect(retrieveCall.input.namespace).toBe('support/actor-1/session-1/strat-7/strat-7')
+      expect(retrieveCall.input.searchCriteria.memoryStrategyId).toBe('strat-7')
+    })
+
+    it('substitutes an empty string for strategy placeholders when strategyId is absent', async () => {
+      scriptRetrievalAndCreate([])
+
+      await manager.processTurnWithLlm('actor-1', 'session-1', 'hello', {
+        retrievalConfig: { 'facts/{actorId}/{strategyId}/{memoryStrategyId}': {} },
+        llmCallback: () => 'ok',
+      })
+
+      const retrieveCall = mockSend.mock.calls
+        .map((c) => c[0] as Command)
+        .find((c) => c._commandName === 'RetrieveMemoryRecordsCommand')!
+      expect(retrieveCall.input.namespace).toBe('facts/actor-1//')
+      expect(retrieveCall.input.searchCriteria.memoryStrategyId).toBeUndefined()
+    })
+
+    it('uses retrievalQuery over userInput when provided', async () => {
+      scriptRetrievalAndCreate([])
+
+      await manager.processTurnWithLlm('actor-1', 'session-1', 'user message', {
+        retrievalConfig: { 'ns/{actorId}/': { retrievalQuery: 'custom query' } },
+        llmCallback: () => 'ok',
+      })
+
+      const retrieveCall = mockSend.mock.calls
+        .map((c) => c[0] as Command)
+        .find((c) => c._commandName === 'RetrieveMemoryRecordsCommand')!
+      expect(retrieveCall.input.searchCriteria.searchQuery).toBe('custom query')
+    })
+
+    it('passes the default topK of 10 to the search command', async () => {
+      scriptRetrievalAndCreate([])
+
+      await manager.processTurnWithLlm('actor-1', 'session-1', 'hello', {
+        retrievalConfig: { 'ns/{actorId}/': {} },
+        llmCallback: () => 'ok',
+      })
+
+      const retrieveCall = mockSend.mock.calls
+        .map((c) => c[0] as Command)
+        .find((c) => c._commandName === 'RetrieveMemoryRecordsCommand')!
+      expect(retrieveCall.input.searchCriteria.topK).toBe(10)
+    })
+
+    it('drops records below the relevance threshold', async () => {
+      scriptRetrievalAndCreate([
+        { memoryRecordId: 'low', score: 0.1 },
+        { memoryRecordId: 'high', score: 0.5 },
+        { memoryRecordId: 'noscore' },
+      ])
+
+      const result = await manager.processTurnWithLlm('actor-1', 'session-1', 'hello', {
+        retrievalConfig: { 'ns/{actorId}/': { relevanceScore: 0.3 } },
+        llmCallback: () => 'ok',
+      })
+
+      expect(result.memories.map((m) => m.memoryRecordId)).toEqual(['high'])
+    })
+
+    it('applies the default relevance threshold of 0.2', async () => {
+      scriptRetrievalAndCreate([
+        { memoryRecordId: 'low', score: 0.1 },
+        { memoryRecordId: 'high', score: 0.5 },
+      ])
+
+      const result = await manager.processTurnWithLlm('actor-1', 'session-1', 'hello', {
+        retrievalConfig: { 'ns/{actorId}/': {} },
+        llmCallback: () => 'ok',
+      })
+
+      expect(result.memories.map((m) => m.memoryRecordId)).toEqual(['high'])
+    })
+
+    it('disables relevance filtering when relevanceScore is 0', async () => {
+      scriptRetrievalAndCreate([{ memoryRecordId: 'low', score: 0.01 }, { memoryRecordId: 'noscore' }])
+
+      const result = await manager.processTurnWithLlm('actor-1', 'session-1', 'hello', {
+        retrievalConfig: { 'ns/{actorId}/': { relevanceScore: 0 } },
+        llmCallback: () => 'ok',
+      })
+
+      expect(result.memories.map((m) => m.memoryRecordId)).toEqual(['low', 'noscore'])
+    })
+
+    it('passes (userInput, memories) to the callback and stores its response', async () => {
+      scriptRetrievalAndCreate([{ memoryRecordId: 'r1', score: 0.9 }])
+      const callback = vi.fn(async () => 'assistant reply')
+
+      const result = await manager.processTurnWithLlm('actor-1', 'session-1', 'user question', {
+        retrievalConfig: { 'ns/{actorId}/': {} },
+        llmCallback: callback,
+      })
+
+      expect(callback).toHaveBeenCalledWith('user question', [{ memoryRecordId: 'r1', score: 0.9 }])
+      expect(result.response).toBe('assistant reply')
+
+      const createCall = mockSend.mock.calls
+        .map((c) => c[0] as Command)
+        .find((c) => c._commandName === 'CreateEventCommand')!
+      expect(createCall.input.payload).toEqual([
+        { conversational: { content: { text: 'user question' }, role: 'USER' } },
+        { conversational: { content: { text: 'assistant reply' }, role: 'ASSISTANT' } },
+      ])
+    })
+
+    it('supports a synchronous callback', async () => {
+      scriptRetrievalAndCreate([])
+
+      const result = await manager.processTurnWithLlm('actor-1', 'session-1', 'hi', {
+        retrievalConfig: { 'ns/{actorId}/': {} },
+        llmCallback: (input) => `echo: ${input}`,
+      })
+
+      expect(result.response).toBe('echo: hi')
+    })
+
+    it('forwards eventTimestamp and metadata to the stored event', async () => {
+      scriptRetrievalAndCreate([])
+      const ts = new Date('2024-05-06T07:08:09.000Z')
+
+      await manager.processTurnWithLlm('actor-1', 'session-1', 'hi', {
+        retrievalConfig: {},
+        llmCallback: () => 'ok',
+        eventTimestamp: ts,
+        metadata: { tag: { stringValue: 'x' } },
+      })
+
+      const createCall = mockSend.mock.calls
+        .map((c) => c[0] as Command)
+        .find((c) => c._commandName === 'CreateEventCommand')!
+      expect(createCall.input.eventTimestamp).toBe(ts)
+      expect(createCall.input.metadata).toEqual({ tag: { stringValue: 'x' } })
+    })
+
+    it('returns { memories, response, event } with the stored CreateEvent event', async () => {
+      scriptRetrievalAndCreate([{ memoryRecordId: 'r1', score: 0.9 }])
+
+      const result = await manager.processTurnWithLlm('actor-1', 'session-1', 'hello', {
+        retrievalConfig: { 'ns/{actorId}/': {} },
+        llmCallback: () => 'reply',
+      })
+
+      expect(result.memories.map((m) => m.memoryRecordId)).toEqual(['r1'])
+      expect(result.response).toBe('reply')
+      expect(result.event.eventId).toBe('ev-1')
+    })
+
+    it('skips retrieval but still stores the turn with an empty retrievalConfig', async () => {
+      mockSend.mockImplementation((command: Command) => {
+        if (command._commandName === 'CreateEventCommand') {
+          return Promise.resolve({ event: { eventId: 'ev-1' } })
+        }
+        return Promise.resolve({})
+      })
+
+      const result = await manager.processTurnWithLlm('actor-1', 'session-1', 'hi', {
+        retrievalConfig: {},
+        llmCallback: () => 'ok',
+      })
+
+      const retrieveCalls = mockSend.mock.calls
+        .map((c) => c[0] as Command)
+        .filter((c) => c._commandName === 'RetrieveMemoryRecordsCommand')
+      expect(retrieveCalls).toHaveLength(0)
+      expect(result.memories).toEqual([])
+      expect(result.event.eventId).toBe('ev-1')
+
+      const createCall = mockSend.mock.calls
+        .map((c) => c[0] as Command)
+        .find((c) => c._commandName === 'CreateEventCommand')!
+      expect(createCall.input.payload).toEqual([
+        { conversational: { content: { text: 'hi' }, role: 'USER' } },
+        { conversational: { content: { text: 'ok' }, role: 'ASSISTANT' } },
+      ])
+    })
+
+    it('defaults to no retrieval when retrievalConfig is omitted', async () => {
+      mockSend.mockImplementation((command: Command) => {
+        if (command._commandName === 'CreateEventCommand') {
+          return Promise.resolve({ event: { eventId: 'ev-1' } })
+        }
+        return Promise.resolve({})
+      })
+
+      const result = await manager.processTurnWithLlm('actor-1', 'session-1', 'hi', {
+        llmCallback: () => 'ok',
+      })
+
+      const retrieveCalls = mockSend.mock.calls
+        .map((c) => c[0] as Command)
+        .filter((c) => c._commandName === 'RetrieveMemoryRecordsCommand')
+      expect(retrieveCalls).toHaveLength(0)
+      expect(result.memories).toEqual([])
+    })
+  })
+
   describe('listActors', () => {
     it('paginates all actor summaries', async () => {
       const manager = makeManager()
@@ -780,6 +1013,15 @@ describe('MemorySession delegation', () => {
     expect(listSpy).toHaveBeenCalledWith({ namespace: 'ns/' })
     expect(getSpy).toHaveBeenCalledWith('r1')
     expect(delSpy).toHaveBeenCalledWith('r1')
+  })
+
+  it('delegates processTurnWithLlm with the bound actor/session', async () => {
+    const spy = vi.spyOn(manager, 'processTurnWithLlm').mockResolvedValue({} as never)
+    const options = { retrievalConfig: {}, llmCallback: () => 'ok' }
+
+    await session.processTurnWithLlm('hello', options)
+
+    expect(spy).toHaveBeenCalledWith('actor-1', 'session-1', 'hello', options)
   })
 
   it('returns an Actor bound to the session actor', () => {

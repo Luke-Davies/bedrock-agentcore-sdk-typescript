@@ -20,6 +20,22 @@ export const MESSAGE_ROLES = ['USER', 'ASSISTANT', 'TOOL', 'OTHER'] as const
 export const DEFAULT_TOP_K = 3
 
 /**
+ * Default number of top-scoring records retrieved per namespace by
+ * {@link MemorySessionManager.processTurnWithLlm} when a
+ * {@link RetrievalConfig} omits `topK`. Matches the Python SDK
+ * `RetrievalConfig.top_k` default.
+ */
+export const DEFAULT_RETRIEVAL_TOP_K = 10
+
+/**
+ * Default minimum relevance score applied by
+ * {@link MemorySessionManager.processTurnWithLlm} when a
+ * {@link RetrievalConfig} omits `relevanceScore`. Matches the Python SDK
+ * `RetrievalConfig.relevance_score` default.
+ */
+export const DEFAULT_RELEVANCE_SCORE = 0.2
+
+/**
  * Default maximum number of records returned by a long-term-memory semantic
  * search ({@link MemorySessionManager.searchLongTermMemories}).
  */

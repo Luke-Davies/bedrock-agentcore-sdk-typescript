@@ -13,7 +13,7 @@ import type {
   MemoryMetadataFilterExpression,
   MetadataValue,
 } from '@aws-sdk/client-bedrock-agentcore'
-import { MESSAGE_ROLES, DEFAULT_TOP_K } from './constants.js'
+import { MESSAGE_ROLES, DEFAULT_RETRIEVAL_TOP_K, DEFAULT_RELEVANCE_SCORE } from './constants.js'
 
 // ===========================
 // Re-exported AWS SDK return types
@@ -155,19 +155,27 @@ export interface EventMessage {
 // ===========================
 
 /**
- * Configuration for a long-term-memory retrieval operation.
+ * Configuration for a per-namespace long-term-memory retrieval operation.
  *
- * Exported for completeness; consumed by higher-level retrieval helpers
- * (e.g. namespace-keyed retrieval maps) added in a later phase.
+ * Consumed by {@link MemorySessionManager.processTurnWithLlm} as the value of
+ * its namespace-keyed retrieval map.
+ *
+ * Defaults match the Python SDK: `topK` defaults to
+ * {@link DEFAULT_RETRIEVAL_TOP_K} (10) and `relevanceScore` defaults to
+ * {@link DEFAULT_RELEVANCE_SCORE} (0.2). A `relevanceScore` of `0` (or less)
+ * disables relevance filtering.
  */
 export interface RetrievalConfig {
-  /** Number of top-scoring records to return from semantic search. */
+  /** Number of top-scoring records to return (defaults to 10). */
   topK?: number | undefined
-  /** Minimum relevance score used to filter semantic-search responses. */
+  /**
+   * Minimum relevance score used to filter semantic-search responses (defaults
+   * to 0.2). `0` disables filtering.
+   */
   relevanceScore?: number | undefined
   /** Optional memory-strategy identifier to scope the search. */
   strategyId?: string | undefined
-  /** Optional custom query for semantic search. */
+  /** Optional custom query for semantic search (defaults to the user input). */
   retrievalQuery?: string | undefined
 }
 
@@ -175,8 +183,8 @@ export interface RetrievalConfig {
  * Zod schema validating a {@link RetrievalConfig}.
  */
 export const RetrievalConfigSchema = z.object({
-  topK: z.number().int().positive().max(100).default(DEFAULT_TOP_K),
-  relevanceScore: z.number().min(0).max(1).default(0),
+  topK: z.number().int().positive().max(100).default(DEFAULT_RETRIEVAL_TOP_K),
+  relevanceScore: z.number().min(0).max(1).default(DEFAULT_RELEVANCE_SCORE),
   strategyId: z.string().optional(),
   retrievalQuery: z.string().optional(),
 })
