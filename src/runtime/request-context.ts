@@ -81,13 +81,16 @@ export function buildRequestContextFromHeaders(
   ensureBaggageProcessorRegistered()
 
   /** First string value for a header (collapses arrays to their first entry). */
+  // Normalise a possibly multi-valued header to a single string. Multi-value
+  // headers are comma-joined (HTTP convention) — the same handling used for the
+  // forwarded headers below, so both paths are consistent.
   const single = (name: string): string | undefined => {
     const value = headers[name]
     if (typeof value === 'string') {
       return value
     }
     if (Array.isArray(value)) {
-      return value[0]
+      return value.join(', ')
     }
     return undefined
   }

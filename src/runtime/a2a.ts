@@ -244,6 +244,10 @@ const a2aLogger: FastifyBaseLogger = ((): FastifyBaseLogger => {
  * @returns The populated {@link RequestContext}.
  */
 function buildExpressRequestContext(req: Request): ReturnType<typeof buildRequestContextFromHeaders> {
+  // `canonicalizeAuthorization` forwards the Authorization header under the
+  // lowercase `authorization` key (Node/Express convention). The Python SDK's
+  // BedrockCallContextBuilder uses the capital-A `Authorization` key; the value
+  // is forwarded identically — only the key casing differs.
   return buildRequestContextFromHeaders(req.headers as IncomingHeaders, a2aLogger, {
     canonicalizeAuthorization: true,
   })
@@ -255,7 +259,8 @@ function buildExpressRequestContext(req: Request): ReturnType<typeof buildReques
  * This is the TypeScript equivalent of the Python SDK's
  * `BedrockCallContextBuilder`: it extracts the AgentCore runtime headers
  * (session/request id, OAuth2 callback URL, workload access token, forwardable
- * headers with Authorization canonicalization, and routing-experiment baggage)
+ * headers with the Authorization header normalised to the lowercase
+ * `authorization` key, and routing-experiment baggage)
  * into a {@link RequestContext}, then runs the rest of the request inside
  * {@link runWithContext} so the executor — and any identity/tools it calls —
  * observe it via `getContext()`.
