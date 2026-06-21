@@ -5,6 +5,12 @@
  * factories built on `tool()` from `@langchain/core/tools`, ready to use with
  * LangGraph agents such as `createReactAgent`.
  *
+ * This is the LangGraph equivalent of the sibling `../strands` integration
+ * (which directly mirrors the Python SDK's Strands tool wrappers). Both expose
+ * the same surface over the shared CodeInterpreter client; LangGraph is the
+ * stable, preferred integration here, whereas the Strands variant is
+ * `@experimental` (the Strands TypeScript SDK is still experimental).
+ *
  * @example
  * ```typescript
  * import { createReactAgent } from '@langchain/langgraph/prebuilt'
