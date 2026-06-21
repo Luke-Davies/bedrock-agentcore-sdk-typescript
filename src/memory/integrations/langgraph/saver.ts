@@ -45,6 +45,12 @@
  *   guaranteed, so this saver sorts events client-side by event timestamp (with
  *   `eventId` as a tiebreaker) and, for checkpoints, by the lexically-sortable
  *   uuid6 `checkpoint_id`.
+ * - **No delta/key-safety optimizations.** It inherits the base
+ *   `getDeltaChannelHistory`, which walks the parent chain via `getTuple` — an
+ *   O(depth) series of full-session scans — and does not apply langgraph's
+ *   `assertSafeStorageKey` to thread/namespace identifiers. Acceptable while
+ *   experimental; revisit before relying on it for deep histories or untrusted
+ *   thread ids.
  *
  * @packageDocumentation
  */

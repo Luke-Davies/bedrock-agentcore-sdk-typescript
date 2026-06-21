@@ -5,7 +5,7 @@
  * `support/{actorId}/{sessionId}` and resolved per-call against the active
  * actor/session/strategy. This mirrors the Python SDK's
  * `namespace.format(actorId=..., sessionId=..., memoryStrategyId=...)`
- * substitution used in `integrations/strands/session_manager.py`.
+ * substitution used by its memory session-manager integrations.
  *
  * It complements the data-plane `namespace.ts` helpers
  * ({@link buildNamespaceParams}) which build the API parameters once a concrete
