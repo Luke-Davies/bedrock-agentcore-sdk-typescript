@@ -37,8 +37,8 @@ vi.mock('../transport.js', () => ({
   createSigV4Fetch: createSigV4FetchMock,
 }))
 
-vi.mock('@aws-sdk/credential-provider-node', () => ({
-  defaultProvider: defaultProviderMock,
+vi.mock('@aws-sdk/credential-providers', () => ({
+  fromNodeProviderChain: defaultProviderMock,
 }))
 
 import { createGatewayMcpClient } from '../client.js'

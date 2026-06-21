@@ -4,7 +4,8 @@ import type { AwsCredentialIdentityProvider } from '@aws-sdk/types'
  * A tool definition returned by the AgentCore Gateway semantic tool-search.
  *
  * This is a framework-agnostic, plain-data shape. Framework integrations (e.g.
- * LangGraph, Vercel AI, Strands) adapt these into their own tool abstractions.
+ * the LangGraph binding in `bedrock-agentcore/gateway/langgraph`) adapt these
+ * into their own tool abstractions.
  */
 export interface GatewayToolDefinition {
   /** The fully-qualified tool name, used as the `name` when calling the tool. */

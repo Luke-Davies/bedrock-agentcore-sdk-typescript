@@ -1,4 +1,4 @@
-import { defaultProvider } from '@aws-sdk/credential-provider-node'
+import { fromNodeProviderChain } from '@aws-sdk/credential-providers'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js'
@@ -71,7 +71,7 @@ function _resolveGatewayUrl(config: GatewayMcpClientConfig, region: string): str
  * ```
  */
 export async function createGatewayMcpClient(config: GatewayMcpClientConfig): Promise<Client> {
-  const region = config.region ?? DEFAULT_REGION
+  const region = config.region ?? process.env.AWS_REGION ?? process.env.AWS_DEFAULT_REGION ?? DEFAULT_REGION
   const url = new URL(_resolveGatewayUrl(config, region))
 
   const transport = config.bearerToken
@@ -83,7 +83,7 @@ export async function createGatewayMcpClient(config: GatewayMcpClientConfig): Pr
     : new StreamableHTTPClientTransport(url, {
         fetch: createSigV4Fetch({
           region,
-          credentialsProvider: config.credentialsProvider ?? defaultProvider(),
+          credentialsProvider: config.credentialsProvider ?? fromNodeProviderChain(),
         }),
       })
 

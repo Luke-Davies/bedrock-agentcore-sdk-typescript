@@ -49,7 +49,7 @@ function _toToolDefinition(def: unknown): GatewayToolDefinition | undefined {
 /**
  * Extracts the raw array of tool definitions from a gateway search result.
  *
- * Resolution order mirrors the AgentCore Strands plugin:
+ * Resolution order mirrors the Python SDK's gateway tool-search result parsing:
  * 1. Prefer `result.structuredContent.tools` when it is an array.
  * 2. Otherwise iterate `result.content` blocks, `JSON.parse` each block's
  *    `text`, and use the first parsed object that has a `tools` array.
@@ -163,8 +163,8 @@ function _extractMessageText(content: IntentMessage['content']): string {
  * conversation, WITHOUT any LLM call.
  *
  * Only `role: 'user'` messages are considered, deliberately preserving the
- * PII-safe, user-only filtering of the AgentCore Strands plugin: assistant and
- * system/tool messages are never included. The text of the last
+ * PII-safe, user-only filtering used by the Python SDK's tool-search intent
+ * derivation: assistant and system/tool messages are never included. The text of the last
  * {@link DeriveIntentOptions.windowSize | windowSize} user messages is
  * concatenated (oldest to newest) into a single query string.
  *
