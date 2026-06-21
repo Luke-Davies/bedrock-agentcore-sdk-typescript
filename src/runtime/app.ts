@@ -398,7 +398,13 @@ export class BedrockAgentCoreApp<TSchema extends z.ZodSchema = z.ZodSchema<unkno
    * @param reply - Fastify reply object
    */
   private async _handlePing(request: FastifyRequest, reply: FastifyReply): Promise<void> {
-    const status = await this._getCurrentPingStatus()
+    let status: HealthStatus
+    try {
+      status = await this._getCurrentPingStatus()
+    } catch {
+      this._app.log.warn('Ping status computation failed, falling back to Healthy')
+      status = 'Healthy'
+    }
     const response: HealthCheckResponse = {
       status,
       time_of_last_update: Math.floor(this._lastStatusUpdateTime / 1000),
