@@ -46,6 +46,8 @@ export default defineConfig({
         'src/**/__fixtures__/**',
         'src/**/index.ts', // Re-export files
         'src/_utils/version.ts', // Filesystem-dependent version-resolution glue
+        'src/tools/browser/live-view/nice-dcv-web-client-sdk/**', // Vendored NICE DCV SDK (third-party, minified)
+        'src/tools/browser/live-view/integration/**', // Vite live-view demo app, not unit-tested
       ],
       thresholds: {
         lines: 60,
