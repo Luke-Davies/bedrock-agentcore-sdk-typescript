@@ -153,7 +153,7 @@ export class IdentityClient {
    *
    * @param sessionUri - The authentication session identifier to complete.
    * @param identifier - The user identifier for the session.
-   * @throws Error if the identifier discriminant is unrecognised or the call fails.
+   * @throws Error if the CompleteResourceTokenAuth call fails.
    */
   async completeResourceTokenAuth(sessionUri: string, identifier: UserIdentifier): Promise<void> {
     const userIdentifier =

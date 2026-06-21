@@ -60,8 +60,9 @@ function _isFeatureDisabled(error: unknown): boolean {
  *
  * @param config - IAM access token configuration.
  * @returns Function wrapper that injects the AWS-signed JWT as the last parameter.
- * @throws Error if `audience` is empty, `durationSeconds` is out of the 60..3600
- *   range, or IAM Outbound Web Identity Federation is not enabled.
+ * @throws Error if `audience` is empty, `signingAlgorithm` is not `'ES384'` or
+ *   `'RS256'`, `durationSeconds` is out of the 60..3600 range, or IAM Outbound
+ *   Web Identity Federation is not enabled.
  *
  * @example
  * ```typescript
@@ -90,6 +91,11 @@ export function withIamAccessToken(config: IamAccessTokenConfig) {
     throw new Error(
       `durationSeconds must be between ${MIN_DURATION_SECONDS} and ${MAX_DURATION_SECONDS}, got: ${durationSeconds}`
     )
+  }
+
+  // Runtime allowlist — guards plain-JS / as-cast callers that bypass the union type.
+  if (signingAlgorithm !== 'ES384' && signingAlgorithm !== 'RS256') {
+    throw new Error(`signingAlgorithm must be 'ES384' or 'RS256', got: ${String(signingAlgorithm)}`)
   }
 
   const region = _resolveRegion(config.region)
