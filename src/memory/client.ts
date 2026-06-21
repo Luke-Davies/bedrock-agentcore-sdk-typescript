@@ -49,6 +49,7 @@ import type {
   EventMetadataValue,
   InputMessage,
   MemoryRecord,
+  MemoryRecordSummary,
   MemorySessionManagerConfig,
   MemoryMetadataFilter,
   RetrievalConfig,
@@ -176,7 +177,7 @@ export interface ListLongTermMemoryRecordsOptions {
  *
  * May be synchronous or asynchronous.
  */
-export type LlmCallback = (userInput: string, memories: MemoryRecord[]) => Promise<string> | string
+export type LlmCallback = (userInput: string, memories: MemoryRecordSummary[]) => Promise<string> | string
 
 /** Options for {@link MemorySessionManager.processTurnWithLlm}. */
 export interface ProcessTurnWithLlmOptions {
@@ -197,8 +198,8 @@ export interface ProcessTurnWithLlmOptions {
 
 /** Result of {@link MemorySessionManager.processTurnWithLlm}. */
 export interface ProcessTurnResult {
-  /** The de-duplicated long-term-memory records retrieved for the turn. */
-  memories: MemoryRecord[]
+  /** The long-term-memory records retrieved for the turn. */
+  memories: MemoryRecordSummary[]
   /** The assistant response produced by the LLM callback. */
   response: string
   /** The event created for the USER + ASSISTANT turn. */
@@ -606,7 +607,7 @@ export class MemorySessionManager {
    * @returns The matching memory-record summaries, ordered by relevance.
    * @throws Error if more than {@link MAX_METADATA_FILTERS} filters are supplied.
    */
-  async searchLongTermMemories(query: string, options?: SearchLongTermMemoriesOptions): Promise<MemoryRecord[]> {
+  async searchLongTermMemories(query: string, options?: SearchLongTermMemoriesOptions): Promise<MemoryRecordSummary[]> {
     const metadataFilters = options?.metadataFilters
     if (metadataFilters !== undefined && metadataFilters.length > MAX_METADATA_FILTERS) {
       throw new Error(
@@ -651,12 +652,12 @@ export class MemorySessionManager {
    * @param options - Namespace, strategy, and pagination controls.
    * @returns The matching memory-record summaries.
    */
-  async listLongTermMemoryRecords(options?: ListLongTermMemoryRecordsOptions): Promise<MemoryRecord[]> {
+  async listLongTermMemoryRecords(options?: ListLongTermMemoryRecordsOptions): Promise<MemoryRecordSummary[]> {
     const resolvedNamespace = resolveNamespacePrefixDeprecation(options?.namespacePrefix, options?.namespace)
     const nsParams = buildNamespaceParams(resolvedNamespace, options?.namespacePath)
     const maxResults = options?.maxResults ?? DEFAULT_LIST_MEMORY_RECORDS_MAX_RESULTS
 
-    const allRecords: MemoryRecord[] = []
+    const allRecords: MemoryRecordSummary[] = []
     let nextToken: string | undefined
     let iterations = 0
 
@@ -677,7 +678,7 @@ export class MemorySessionManager {
       const response = await this._client.send(new ListMemoryRecordsCommand(input))
       // The service returns `memoryRecordSummaries`; tolerate a `memoryRecords`
       // key for forward/backward compatibility.
-      const responseRecords = response as typeof response & { memoryRecords?: MemoryRecord[] }
+      const responseRecords = response as typeof response & { memoryRecords?: MemoryRecordSummary[] }
       const records = responseRecords.memoryRecords?.length
         ? responseRecords.memoryRecords
         : (response.memoryRecordSummaries ?? [])
@@ -791,13 +792,17 @@ export class MemorySessionManager {
    * resolved by substituting `{actorId}`, `{sessionId}`, `{strategyId}` and
    * `{memoryStrategyId}` (the latter two from the config's `strategyId`, or the
    * empty string), a semantic search is run, and results are filtered by the
-   * config's `relevanceScore` (a value of `0` or less disables filtering).
+   * config's `relevanceScore` (a value of `0` or less disables filtering). When
+   * a config supplies a `retrievalQuery`, it is prepended to the user input to
+   * form the search query (`"${retrievalQuery} ${userInput}"`); a record whose
+   * score is missing is treated as meeting the threshold and is retained.
    *
    * @param actorId - Actor identifier.
    * @param sessionId - Session identifier.
    * @param userInput - The user's message for this turn.
    * @param options - Retrieval config, LLM callback, and optional event details.
    * @returns The retrieved memories, the assistant response, and the stored event.
+   * @throws Error if the LLM callback does not return a string.
    */
   async processTurnWithLlm(
     actorId: string,
@@ -807,7 +812,7 @@ export class MemorySessionManager {
   ): Promise<ProcessTurnResult> {
     const retrievalConfig = options.retrievalConfig ?? {}
 
-    const memories: MemoryRecord[] = []
+    const memories: MemoryRecordSummary[] = []
     for (const [namespaceTemplate, cfg] of Object.entries(retrievalConfig)) {
       const strategyId = cfg.strategyId ?? ''
       const namespace = namespaceTemplate
@@ -816,7 +821,8 @@ export class MemorySessionManager {
         .replace(/\{strategyId\}/g, strategyId)
         .replace(/\{memoryStrategyId\}/g, strategyId)
 
-      const records = await this.searchLongTermMemories(cfg.retrievalQuery ?? userInput, {
+      const searchQuery = cfg.retrievalQuery ? `${cfg.retrievalQuery} ${userInput}` : userInput
+      const records = await this.searchLongTermMemories(searchQuery, {
         namespace,
         topK: cfg.topK ?? DEFAULT_RETRIEVAL_TOP_K,
         ...(cfg.strategyId ? { strategyId: cfg.strategyId } : {}),
@@ -824,7 +830,9 @@ export class MemorySessionManager {
 
       const threshold = cfg.relevanceScore ?? DEFAULT_RELEVANCE_SCORE
       for (const record of records) {
-        const score = (record as MemoryRecord & { score?: number | undefined }).score ?? 0
+        // A missing score defaults to the threshold itself so the record is
+        // retained (matching the Python core's `record.get(..., relevance_score)`).
+        const score = record.score ?? threshold
         if (threshold <= 0 || score >= threshold) {
           memories.push(record)
         }
@@ -832,6 +840,9 @@ export class MemorySessionManager {
     }
 
     const response = await options.llmCallback(userInput, memories)
+    if (typeof response !== 'string') {
+      throw new Error('llmCallback must return a string, got: ' + typeof response)
+    }
 
     const event = await this.addTurns(
       actorId,
@@ -1080,12 +1091,12 @@ export class MemorySession {
   }
 
   /** Delegates to {@link MemorySessionManager.searchLongTermMemories}. */
-  searchLongTermMemories(query: string, options?: SearchLongTermMemoriesOptions): Promise<MemoryRecord[]> {
+  searchLongTermMemories(query: string, options?: SearchLongTermMemoriesOptions): Promise<MemoryRecordSummary[]> {
     return this._manager.searchLongTermMemories(query, options)
   }
 
   /** Delegates to {@link MemorySessionManager.listLongTermMemoryRecords}. */
-  listLongTermMemoryRecords(options?: ListLongTermMemoryRecordsOptions): Promise<MemoryRecord[]> {
+  listLongTermMemoryRecords(options?: ListLongTermMemoryRecordsOptions): Promise<MemoryRecordSummary[]> {
     return this._manager.listLongTermMemoryRecords(options)
   }
 

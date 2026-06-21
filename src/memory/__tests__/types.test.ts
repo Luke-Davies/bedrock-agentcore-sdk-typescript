@@ -38,7 +38,9 @@ describe('RetrievalConfigSchema', () => {
   it('defaults topK and relevanceScore to the Python-aligned defaults', () => {
     const parsed = RetrievalConfigSchema.parse({})
     expect(parsed.topK).toBe(DEFAULT_RETRIEVAL_TOP_K)
+    expect(parsed.topK).toBe(10)
     expect(parsed.relevanceScore).toBe(DEFAULT_RELEVANCE_SCORE)
+    expect(parsed.relevanceScore).toBe(0.0)
   })
 
   it('accepts explicit values', () => {

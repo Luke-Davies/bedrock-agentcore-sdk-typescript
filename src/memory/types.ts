@@ -160,9 +160,9 @@ export interface EventMessage {
  * Consumed by {@link MemorySessionManager.processTurnWithLlm} as the value of
  * its namespace-keyed retrieval map.
  *
- * Defaults match the Python SDK: `topK` defaults to
+ * Defaults match the Python SDK core: `topK` defaults to
  * {@link DEFAULT_RETRIEVAL_TOP_K} (10) and `relevanceScore` defaults to
- * {@link DEFAULT_RELEVANCE_SCORE} (0.2). A `relevanceScore` of `0` (or less)
+ * {@link DEFAULT_RELEVANCE_SCORE} (0.0). A `relevanceScore` of `0` (or less)
  * disables relevance filtering.
  */
 export interface RetrievalConfig {
@@ -170,7 +170,7 @@ export interface RetrievalConfig {
   topK?: number | undefined
   /**
    * Minimum relevance score used to filter semantic-search responses (defaults
-   * to 0.2). `0` disables filtering.
+   * to 0.0, i.e. no filtering). `0` disables filtering.
    */
   relevanceScore?: number | undefined
   /** Optional memory-strategy identifier to scope the search. */

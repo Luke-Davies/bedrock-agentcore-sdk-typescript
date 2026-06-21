@@ -30,10 +30,10 @@ export const DEFAULT_RETRIEVAL_TOP_K = 10
 /**
  * Default minimum relevance score applied by
  * {@link MemorySessionManager.processTurnWithLlm} when a
- * {@link RetrievalConfig} omits `relevanceScore`. Matches the Python SDK
- * `RetrievalConfig.relevance_score` default.
+ * {@link RetrievalConfig} omits `relevanceScore`. Matches the Python SDK core
+ * `RetrievalConfig.relevance_score` default of `0.0` (no relevance filtering).
  */
-export const DEFAULT_RELEVANCE_SCORE = 0.2
+export const DEFAULT_RELEVANCE_SCORE = 0.0
 
 /**
  * Default maximum number of records returned by a long-term-memory semantic

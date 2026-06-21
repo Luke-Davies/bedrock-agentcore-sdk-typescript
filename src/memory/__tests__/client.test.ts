@@ -707,7 +707,7 @@ describe('MemorySessionManager', () => {
       expect(retrieveCall.input.searchCriteria.memoryStrategyId).toBeUndefined()
     })
 
-    it('uses retrievalQuery over userInput when provided', async () => {
+    it('prepends retrievalQuery to userInput when provided', async () => {
       scriptRetrievalAndCreate([])
 
       await manager.processTurnWithLlm('actor-1', 'session-1', 'user message', {
@@ -718,7 +718,21 @@ describe('MemorySessionManager', () => {
       const retrieveCall = mockSend.mock.calls
         .map((c) => c[0] as Command)
         .find((c) => c._commandName === 'RetrieveMemoryRecordsCommand')!
-      expect(retrieveCall.input.searchCriteria.searchQuery).toBe('custom query')
+      expect(retrieveCall.input.searchCriteria.searchQuery).toBe('custom query user message')
+    })
+
+    it('searches with the bare userInput when no retrievalQuery is set', async () => {
+      scriptRetrievalAndCreate([])
+
+      await manager.processTurnWithLlm('actor-1', 'session-1', 'user message', {
+        retrievalConfig: { 'ns/{actorId}/': {} },
+        llmCallback: () => 'ok',
+      })
+
+      const retrieveCall = mockSend.mock.calls
+        .map((c) => c[0] as Command)
+        .find((c) => c._commandName === 'RetrieveMemoryRecordsCommand')!
+      expect(retrieveCall.input.searchCriteria.searchQuery).toBe('user message')
     })
 
     it('passes the default topK of 10 to the search command', async () => {
@@ -735,7 +749,23 @@ describe('MemorySessionManager', () => {
       expect(retrieveCall.input.searchCriteria.topK).toBe(10)
     })
 
-    it('drops records below the relevance threshold', async () => {
+    it('drops records below a positive relevance threshold', async () => {
+      scriptRetrievalAndCreate([
+        { memoryRecordId: 'low', score: 0.1 },
+        { memoryRecordId: 'high', score: 0.5 },
+      ])
+
+      const result = await manager.processTurnWithLlm('actor-1', 'session-1', 'hello', {
+        retrievalConfig: { 'ns/{actorId}/': { relevanceScore: 0.3 } },
+        llmCallback: () => 'ok',
+      })
+
+      expect(result.memories.map((m) => m.memoryRecordId)).toEqual(['high'])
+    })
+
+    it('retains a record with a missing score when a positive threshold is set', async () => {
+      // A missing score defaults to the threshold itself, so it passes (matching
+      // the Python core's `record.get("relevanceScore", config.relevance_score)`).
       scriptRetrievalAndCreate([
         { memoryRecordId: 'low', score: 0.1 },
         { memoryRecordId: 'high', score: 0.5 },
@@ -747,13 +777,14 @@ describe('MemorySessionManager', () => {
         llmCallback: () => 'ok',
       })
 
-      expect(result.memories.map((m) => m.memoryRecordId)).toEqual(['high'])
+      expect(result.memories.map((m) => m.memoryRecordId)).toEqual(['high', 'noscore'])
     })
 
-    it('applies the default relevance threshold of 0.2', async () => {
+    it('applies no relevance filtering by default (threshold 0.0)', async () => {
       scriptRetrievalAndCreate([
         { memoryRecordId: 'low', score: 0.1 },
         { memoryRecordId: 'high', score: 0.5 },
+        { memoryRecordId: 'noscore' },
       ])
 
       const result = await manager.processTurnWithLlm('actor-1', 'session-1', 'hello', {
@@ -761,7 +792,7 @@ describe('MemorySessionManager', () => {
         llmCallback: () => 'ok',
       })
 
-      expect(result.memories.map((m) => m.memoryRecordId)).toEqual(['high'])
+      expect(result.memories.map((m) => m.memoryRecordId)).toEqual(['low', 'high', 'noscore'])
     })
 
     it('disables relevance filtering when relevanceScore is 0', async () => {
@@ -773,6 +804,18 @@ describe('MemorySessionManager', () => {
       })
 
       expect(result.memories.map((m) => m.memoryRecordId)).toEqual(['low', 'noscore'])
+    })
+
+    it('throws when the llmCallback returns a non-string value', async () => {
+      scriptRetrievalAndCreate([])
+
+      await expect(
+        manager.processTurnWithLlm('actor-1', 'session-1', 'hello', {
+          retrievalConfig: { 'ns/{actorId}/': {} },
+          // Force a non-string return through the typed boundary.
+          llmCallback: (() => 42) as unknown as () => string,
+        })
+      ).rejects.toThrow(/llmCallback must return a string/)
     })
 
     it('passes (userInput, memories) to the callback and stores its response', async () => {

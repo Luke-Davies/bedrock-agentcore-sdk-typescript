@@ -96,7 +96,7 @@ const sessions = await actor.listSessions()
 const priorityFilter = buildMemoryMetadataFilter(
   buildMemoryRecordLeftExpression('priority'),
   MemoryRecordOperatorType.GREATER_THAN,
-  buildMemoryRecordNumberValue(3),
+  buildMemoryRecordNumberValue(3)
 )
 await manager.searchLongTermMemories('open tickets', {
   namespace: 'support/facts/',
@@ -107,7 +107,7 @@ await manager.searchLongTermMemories('open tickets', {
 const eventFilter = buildEventMetadataFilter(
   buildEventLeftExpression('location'),
   OperatorType.EQUALS_TO,
-  buildEventRightExpression('NYC'),
+  buildEventRightExpression('NYC')
 )
 await manager.listEvents('user-1', 'session-1', { eventMetadata: [eventFilter] })
 ```
@@ -115,6 +115,7 @@ await manager.listEvents('user-1', 'session-1', { eventMetadata: [eventFilter] }
 ## Key methods (`MemorySessionManager`)
 
 Short-term (events):
+
 - `addTurns(actorId, sessionId, messages, options?)` — store conversational
   and/or blob turns (`CreateEvent`). `InputMessage` is either
   `{ type: 'conversational', text, role }` (role: `USER` | `ASSISTANT` | `TOOL` |
@@ -126,6 +127,7 @@ Short-term (events):
 - `getEvent` / `deleteEvent`, `listBranches`, `forkConversation`.
 
 Long-term (records):
+
 - `searchLongTermMemories(query, options?)` — semantic search
   (`RetrieveMemoryRecords`). Provide exactly one of `namespace`, `namespacePath`,
   or the deprecated `namespacePrefix`. Options: `topK`, `strategyId`, `maxResults`,
@@ -137,7 +139,14 @@ Long-term (records):
   data yourself).
 - `getMemoryRecord`, `deleteMemoryRecord`, `deleteAllLongTermMemoriesInNamespace`.
 
+Turn orchestration:
+
+- `processTurnWithLlm(actorId, sessionId, userInput, options)` — retrieve LTM,
+  invoke an `llmCallback`, persist the USER+ASSISTANT turn, and return
+  `{ memories, response, event }`. See [`processTurnWithLlm`](#processturnwithllm).
+
 Actors & sessions:
+
 - `listActors()`, `listActorSessions(actorId)`.
 - `createMemorySession(actorId, sessionId?)` — local handle, no network call.
 
@@ -153,37 +162,76 @@ Actors & sessions:
   all other operators require one (`buildMemoryMetadataFilter` enforces this).
 - **Text-only LTM content:** memory records store `content.text` only.
 
-## Note on `processTurnWithLlm`
+## `processTurnWithLlm`
 
-A convenience method `processTurnWithLlm(actorId, sessionId, userInput, options)`
-— which would retrieve long-term memories, invoke a user-supplied
-`llmCallback(userInput, memories) => string`, persist the USER+ASSISTANT turn,
-and return `{ memories, response, event }` — is **not present** in this version
-of the SDK (`bedrock-agentcore@0.2.4`). No such method exists on
-`MemorySessionManager` or `MemorySession` in `src/memory/client.ts`.
-
-To get the equivalent framework-agnostic behavior today, compose the public
-primitives directly:
+`processTurnWithLlm` is a framework-agnostic convenience that drives a single
+conversational turn end-to-end: it retrieves relevant long-term memories,
+invokes a user-supplied LLM callback to produce the assistant response, then
+persists the USER + ASSISTANT turn to short-term memory. It composes the public
+`searchLongTermMemories` + `addTurns` primitives and issues no new SDK calls.
 
 ```typescript
-async function processTurn(
-  manager: MemorySessionManager,
-  actorId: string,
-  sessionId: string,
-  userInput: string,
-  llmCallback: (userInput: string, memories: MemoryRecord[]) => Promise<string>,
-  namespace: string,
-) {
-  const memories = await manager.searchLongTermMemories(userInput, { namespace })
-  const response = await llmCallback(userInput, memories)
-  const event = await manager.addTurns(actorId, sessionId, [
-    { type: 'conversational', text: userInput, role: 'USER' },
-    { type: 'conversational', text: response, role: 'ASSISTANT' },
-  ])
-  return { memories, response, event }
-}
+manager.processTurnWithLlm(actorId, sessionId, userInput, options)
+// or, on a bound session handle:
+session.processTurnWithLlm(userInput, options)
+```
+
+`options`:
+
+- `retrievalConfig?: Record<namespaceTemplate, RetrievalConfig>` — namespace-keyed
+  retrieval. Each key is a namespace **template** supporting the `{actorId}`,
+  `{sessionId}`, `{strategyId}`, and `{memoryStrategyId}` placeholders (the last
+  two resolve from the config's `strategyId`, or the empty string). Each
+  `RetrievalConfig` value is `{ topK?, relevanceScore?, strategyId?, retrievalQuery? }`.
+  Omit it (or pass `{}`) to skip retrieval entirely.
+- `llmCallback: (userInput, memories) => string | Promise<string>` — produces the
+  assistant response from the user input and the retrieved
+  `MemoryRecordSummary[]`. May be synchronous or asynchronous. Throws if it
+  returns a non-string value.
+- `eventTimestamp?: Date` — timestamp for the stored turn (defaults to now).
+- `metadata?: Record<string, EventMetadataValue>` — custom metadata for the
+  stored event.
+
+Behavior, for each entry in `retrievalConfig`:
+
+1. The namespace template is resolved by substituting the placeholders.
+2. A semantic search runs. When the config sets `retrievalQuery`, it is
+   **prepended** to the user input to form the query (`"${retrievalQuery} ${userInput}"`);
+   otherwise the bare `userInput` is used. `topK` defaults to `10`.
+3. Results are filtered by `relevanceScore`. The default is `0.0`, which disables
+   filtering (every record is kept); a positive value keeps records whose score
+   is `>= relevanceScore`. A record whose score is **missing** is treated as
+   meeting the threshold and is retained.
+
+The collected records are passed to `llmCallback`, the USER + ASSISTANT turn is
+stored, and the method returns `{ memories, response, event }`.
+
+```typescript
+import { MemorySessionManager } from 'bedrock-agentcore/memory'
+
+const manager = new MemorySessionManager({ memoryId: 'mem-123', region: 'us-west-2' })
+
+const { memories, response, event } = await manager.processTurnWithLlm(
+  'user-1',
+  'session-1',
+  'What time zone is Tokyo in?',
+  {
+    retrievalConfig: {
+      // Resolves to e.g. `support/facts/user-1/session-1/`.
+      'support/facts/{actorId}/{sessionId}/': { topK: 5, relevanceScore: 0.3 },
+    },
+    llmCallback: async (userInput, retrieved) => {
+      const context = retrieved.map((m) => m.content?.text).join('\n')
+      // Call your model of choice here; return the assistant's reply as a string.
+      return `Based on ${retrieved.length} memories: Tokyo is UTC+9 (JST).`
+    },
+  }
+)
+
+console.log(response) // the assistant reply that was stored
+console.log(event.eventId) // the CreateEvent id for the persisted turn
+console.log(memories.length) // long-term records that informed the reply
 ```
 
 LangGraph users typically orchestrate the LLM in-graph instead and use the
-`bedrock-agentcore/memory/langgraph` integration subpath rather than a helper
-like this.
+`bedrock-agentcore/memory/langgraph` integration subpath rather than this helper.
