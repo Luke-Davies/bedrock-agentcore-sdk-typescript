@@ -85,6 +85,9 @@ describe('OTEL spans must not contain user content', () => {
 
     beforeEach(async () => {
       const handler: InvocationHandler = async (req, _context) => {
+        // Emit a (content-free) span so the no-leak assertion runs over real spans,
+        // simulating what ADOT auto-instrumentation produces in the managed runtime.
+        api.trace.getTracer('integ-test').startSpan('agent-span').end()
         return { response: SENTINEL_RESPONSE, echo: (req as any).prompt }
       }
 
@@ -108,6 +111,7 @@ describe('OTEL spans must not contain user content', () => {
 
       await provider.forceFlush()
       const spans = exporter.getFinishedSpans()
+      expect(spans.length).toBeGreaterThan(0)
       assertNoSentinelInSpans(spans, [SENTINEL_PROMPT, SENTINEL_RESPONSE])
     })
   })
@@ -118,6 +122,7 @@ describe('OTEL spans must not contain user content', () => {
 
     beforeEach(async () => {
       const handler: InvocationHandler = async function* (req, _context) {
+        api.trace.getTracer('integ-test').startSpan('agent-span').end()
         yield { data: `chunk: ${SENTINEL_RESPONSE}` }
         yield { data: `echo: ${(req as any).prompt}` }
       }
@@ -143,6 +148,7 @@ describe('OTEL spans must not contain user content', () => {
 
       await provider.forceFlush()
       const spans = exporter.getFinishedSpans()
+      expect(spans.length).toBeGreaterThan(0)
       assertNoSentinelInSpans(spans, [SENTINEL_PROMPT, SENTINEL_RESPONSE])
     })
   })
@@ -159,6 +165,7 @@ describe('OTEL spans must not contain user content', () => {
       app = new BedrockAgentCoreApp({
         invocationHandler: { process: handler },
         websocketHandler: async (connection: any, _context) => {
+          api.trace.getTracer('integ-test').startSpan('agent-span').end()
           connection.send(JSON.stringify({ type: 'connected' }))
           connection.on('message', (data: Buffer) => {
             const parsed = JSON.parse(data.toString())
@@ -202,6 +209,7 @@ describe('OTEL spans must not contain user content', () => {
 
       await provider.forceFlush()
       const spans = exporter.getFinishedSpans()
+      expect(spans.length).toBeGreaterThan(0)
       assertNoSentinelInSpans(spans, [SENTINEL_PROMPT, SENTINEL_RESPONSE])
     })
   })
