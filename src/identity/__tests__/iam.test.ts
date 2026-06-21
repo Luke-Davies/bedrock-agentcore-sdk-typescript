@@ -106,6 +106,13 @@ describe('withIamAccessToken', () => {
     )
   })
 
+  it('throws when signingAlgorithm is not ES384 or RS256', () => {
+    // Bypass the compile-time union to exercise the runtime allowlist guard.
+    expect(() => withIamAccessToken({ audience: ['aud'], signingAlgorithm: 'HS256' as 'ES384' })).toThrow(
+      "signingAlgorithm must be 'ES384' or 'RS256'"
+    )
+  })
+
   it('accepts boundary durations 60 and 3600', () => {
     expect(() => withIamAccessToken({ audience: ['aud'], durationSeconds: 60 })).not.toThrow()
     expect(() => withIamAccessToken({ audience: ['aud'], durationSeconds: 3600 })).not.toThrow()
