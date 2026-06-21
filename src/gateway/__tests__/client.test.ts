@@ -80,6 +80,16 @@ describe('createGatewayMcpClient', () => {
     expect(createSigV4FetchMock).toHaveBeenCalledWith(expect.objectContaining({ region: 'eu-west-1' }))
   })
 
+  it('falls back to AWS_REGION for the endpoint + SigV4 scope when no region is configured', async () => {
+    process.env.AWS_REGION = 'ap-southeast-2'
+
+    await createGatewayMcpClient({ gatewayId: 'my-gw' })
+
+    const [url] = transportCtor.mock.calls[0]!
+    expect((url as URL).toString()).toBe('https://my-gw.gateway.bedrock-agentcore.ap-southeast-2.amazonaws.com/mcp')
+    expect(createSigV4FetchMock).toHaveBeenCalledWith(expect.objectContaining({ region: 'ap-southeast-2' }))
+  })
+
   it('uses bearer-token auth and does NOT SigV4-sign', async () => {
     await createGatewayMcpClient({
       gatewayUrl: 'https://gw.gateway.bedrock-agentcore.us-west-2.amazonaws.com/mcp',
